@@ -30,6 +30,23 @@ echo "=========================================="
 test -f "$WRT/package/base-files/files/bin/config_generate" \
   || { echo "ERROR: $WRT 不是 OpenWrt 源码根" >&2; exit 1; }
 
+# ---- 0. feeds 裁剪：去掉不编的 feed，消掉两处 kconfig 递归依赖 ----
+# 新上游 feeds.conf.default 带 video（qt5 全套），本仓库一个 qt5 包都不编；
+# 但 feeds/video/frameworks/qt5/qt5base/Config.in 里那个 choice 与
+# PACKAGE_qt5base-gui 互相依赖，每次 make defconfig 都刷两屏
+# "recursive dependency detected"。packages feed 里 fwknop 的 FWKNOPD_GPG
+# 被 luci-app-fwknopd select、又反过来 depends on PACKAGE_fwknopd，同样成环。
+# 两处都与本机型无关，直接在 feeds 安装之后剪掉（diy-part1 正好跑在
+# feeds install 之后、make defconfig 之前）。
+if [ -f "$WRT/feeds.conf" ]; then
+  sed -i '/^src-git video[[:space:]]/d' "$WRT/feeds.conf"
+  echo "feeds.conf: 已移除 video feed（不编 qt5）"
+fi
+rm -rf "$WRT/feeds/video" "$WRT/package/feeds/video"
+# 只删 Options 文件，包本体和 luci-app-fwknopd 都还在，只是不再成环
+rm -f "$WRT/feeds/packages/net/fwknop/Config.in"
+echo "feeds 裁剪完成：video feed 移除、fwknop/Config.in 移除"
+
 # ---- 1. 板级支持 ----
 PT1570_BOARD="$BOARD" ASSETS="$ASSETS" WRT="$WRT" DTS_STATUS="$DTS_STATUS" \
   bash "$ASSETS/scripts/apply-board.sh"

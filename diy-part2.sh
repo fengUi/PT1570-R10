@@ -12,16 +12,47 @@ set -euo pipefail
 fail() { echo "::error::diy-part2: $*" >&2; exit 1; }
 trap 'rc=$?; [ "$rc" -eq 0 ] || echo "::error::diy-part2 意外失败 rc=$rc：$BASH_COMMAND" >&2' ERR
 
+# 机型选择出问题时把现场一次性打全：这两类证据能直接把原因分开——
+#   A. tmp/.config-target.in 里没有 DEVICE_xxx  -> image/Makefile 注入没生效
+#   B. 有，但 .config 里被丢掉                   -> defconfig 没采纳（依赖/choice 问题）
+dev_diag() {
+  {
+    echo "---------- 机型选择诊断 ----------"
+    printf 'TARGET_MODEL env = <%s>\n' "${TARGET_MODEL-<unset>}"
+    printf 'PROFILE          = <%s>  (len=%d)\n' "$PROFILE" "${#PROFILE}"
+    printf '.config 行数      = %s\n' "$(wc -l < .config 2>/dev/null || echo '?')"
+    echo "-- .config 里的 TARGET_* 符号 --"
+    grep -nE '^CONFIG_TARGET_' .config 2>/dev/null | head -40 || true
+    echo "-- .config 里的 DEVICE_* 行（含未选中的） --"
+    grep -nE 'CONFIG_TARGET_[A-Za-z0-9_]+_DEVICE_' .config 2>/dev/null | head -20 || true
+    echo "-- tmp/.config-target.in 里 rtl9617c 的定义 --"
+    grep -nE 'TARGET_rtl9617c' tmp/.config-target.in 2>/dev/null | head -20 || true
+    echo "-- tmp/.targetinfo 里 rtl9617c 的 profile --"
+    grep -nE '^(Target: rtl9617c|Target-Profile: DEVICE_)' tmp/.targetinfo 2>/dev/null | head -20 || true
+    echo "----------------------------------"
+  } >&2
+}
+
 ASSETS="${ASSETS:-$GITHUB_WORKSPACE}"
 
 # ---- 机型选择：来自 workflow_dispatch 的 target_model 输入 ----
 # 只编所选机型；其余机型在下面第 5 节统一关闭。
 ALL_DEVICES="youhua_pt1570_r10 tianyi_tyfza1_2p5g tianyi_tyfza1_4ge youhua_pt1500_h10_2p5g"
-PROFILE="${TARGET_MODEL:-youhua_pt1570_r10}"
+# 去掉可能混进来的 CR / 首尾空白（2026-11-30 首跑教训：这类不可见字符会让
+# 下面的白名单 case 仍然命中、精确比较却全部失配，最后表现成"启用了 0 个机型"）。
+PROFILE="$(printf '%s' "${TARGET_MODEL:-youhua_pt1570_r10}" \
+           | tr -d '\r\n' \
+           | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+[ -n "$PROFILE" ] || PROFILE=youhua_pt1570_r10
 case " $ALL_DEVICES " in
   *" $PROFILE "*) ;;
   *) fail "未知机型 '$PROFILE'（可选：$ALL_DEVICES）" ;;
 esac
+# 双保险：上面的 case 对首尾空白不敏感，这里再做一次精确成员比较。
+_exact=0
+for _d in $ALL_DEVICES; do [ "$_d" = "$PROFILE" ] && _exact=1; done
+[ "$_exact" = "1" ] \
+  || fail "机型名 '$PROFILE' 与列表不完全一致（含不可见字符？请重跑并只选下拉项）"
 # 主机名/SSID 默认值跟随机型（仍可用环境变量覆盖）
 case "$PROFILE" in
   youhua_pt1570_r10)      MODEL_LABEL="PT1570-R10" ;;
@@ -225,6 +256,23 @@ echo "---- [5/7] 两次 defconfig（最慢的一步） ----"
 sed -i 's|^CONFIG_PACKAGE_uboot-envtools=y|# CONFIG_PACKAGE_uboot-envtools is not set|' .config
 
 make defconfig
+# 机型符号必须真的存在于 target 元数据里。不存在时 defconfig 不报错，只会把
+# .config 里那行 DEVICE_xxx=y 静默丢掉，最后表现成"启用了 0 个机型"。
+grep -q "^config TARGET_rtl9617c_generic_DEVICE_${PROFILE}\$" tmp/.config-target.in 2>/dev/null \
+  || { dev_diag; fail "target 元数据里没有 DEVICE_${PROFILE}（image/Makefile 注入无效？）"; }
+# 兜底：defconfig 若把 target 三件套清掉（choice 的 reset/默认值变化），后面的
+# "0 机型" 就是这么来的。重新写回再收一次，把这条路径堵死。
+if ! grep -q '^CONFIG_TARGET_rtl9617c=y$' .config \
+   || ! grep -q '^CONFIG_TARGET_rtl9617c_generic=y$' .config; then
+  echo "  defconfig 丢掉了 TARGET 三件套，写回后重跑一次"
+  {
+    echo 'CONFIG_TARGET_rtl9617c=y'
+    echo 'CONFIG_TARGET_rtl9617c_generic=y'
+    echo 'CONFIG_TARGET_BOARD="rtl9617c"'
+    echo 'CONFIG_TARGET_SUBTARGET="generic"'
+  } >> .config
+  make defconfig
+fi
 for sym in rtl9617c-pon-control luci-app-rtl9617c-pon luci-app-rtl9617c-qos-v2 \
            kmod-rtl-ax-ap luci-ssl uhttpd fitblk tailscale \
            luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
@@ -241,13 +289,18 @@ make defconfig
 
 # 只构建所选机型：defconfig 会把 target 的默认机型一起选中，多产出其它 itb。
 # 产物文件名 tianyi_* 字母序在 youhua_* 之前，取产物/校验时极易抓错（2026-11-13 实测）。
+# 先补一次所选机型（defconfig 可能把它清成 not set），再关掉其余机型。
+grep -q "^CONFIG_TARGET_rtl9617c_generic_DEVICE_${PROFILE}=y$" .config \
+  || echo "CONFIG_TARGET_rtl9617c_generic_DEVICE_${PROFILE}=y" >> .config
 for d in $ALL_DEVICES; do
   [ "$d" = "$PROFILE" ] && continue
   sed -i "s|^CONFIG_TARGET_rtl9617c_generic_DEVICE_${d}=y$|# CONFIG_TARGET_rtl9617c_generic_DEVICE_${d} is not set|" .config
 done
 n_dev=$(grep -cE '^CONFIG_TARGET_rtl9617c_generic_DEVICE_[A-Za-z0-9_]+=y$' .config || true)
-[ "$n_dev" = "1" ] \
-  || fail "启用了 $n_dev 个机型，必须只有 $PROFILE"
+if [ "$n_dev" != "1" ]; then
+  dev_diag
+  fail "启用了 $n_dev 个机型，必须只有 $PROFILE"
+fi
 
 echo "---- [6/7] 硬断言 ----"
 # ---- 6. 硬断言（任何一条失败都说明配置被破坏，提前终止而不是编两小时后炸）----

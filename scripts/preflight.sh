@@ -116,9 +116,18 @@ done
 grep -qE '^CONFIG_TARGET_rtl9617c_generic_DEVICE_.+=y$' "$CFG" \
   && bad "$CFG 仍写死机型（应由 diy-part2 按 TARGET_MODEL 选择）" \
   || ok "配置文件机型无关（机型选择在 diy-part2）"
-grep -q 'PROFILE="\${TARGET_MODEL' diy-part2.sh \
+grep -q 'PROFILE="$(printf' diy-part2.sh \
   && grep -q 'ALL_DEVICES=' diy-part2.sh \
-  && ok "diy-part2 机型选择逻辑在位" || bad "diy-part2 缺机型选择逻辑"
+  && grep -q '^dev_diag()' diy-part2.sh \
+  && ok "diy-part2 机型选择逻辑在位（含空白归一化 + 失败诊断）" \
+  || bad "diy-part2 缺机型选择逻辑"
+
+# feeds 裁剪（2026-11-30 首跑失败后加）：video feed 的 qt5base choice 与
+# packages feed 的 fwknop/FWKNOPD_GPG 会造成 kconfig 递归依赖，defconfig 刷屏
+grep -q 'feeds/video' diy-part1.sh \
+  && grep -q 'net/fwknop/Config.in' diy-part1.sh \
+  && ok "diy-part1 剪掉 video feed / fwknop Config.in（消 kconfig 递归依赖）" \
+  || bad "diy-part1 缺 feeds 裁剪（defconfig 会报 recursive dependency）"
 
 # 主题与新增服务（2026-11-18）：Fluent 走拉库编译（diy-part2 [1d]），argon 并存
 grep -q '^CONFIG_PACKAGE_luci-theme-fluent=y$' "$CFG" \
