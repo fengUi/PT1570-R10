@@ -25,6 +25,12 @@ for f in diy-part1.sh diy-part2.sh \
          scripts/patch-upstream.sh scripts/verify-rf-tables.py \
          scripts/verify-fit-boot.py \
          board/dts/rtl9617c-pt1570-r10.dts board/devices/pt1570-r10.mk.inc \
+         board/dts/rtl9617c-tyfza1-4ge.dts board/devices/tyfza1-4ge.mk.inc \
+         board/kernel/901-pt1570-native-radio.patch \
+         board/kernel/902-pt1570-native-leds.patch \
+         board/kernel/leds-tyfza1.c board/kernel/tyfza1-led.h \
+         board/kernel/rtl9617c-wifi.h board/kernel/modules.mk \
+         board/wifi/rtl_ax_ap/compat.c \
          files/etc/uci-defaults/95-pt1570-wan-default \
          files/etc/uci-defaults/96-pt1570-r10-leds \
          files/etc/uci-defaults/97-pt1570-r10-wifi24 \
@@ -96,8 +102,10 @@ t5="$T/rtl8852ce/tssi-thermal-5g.bin"
 # ---------------------------------------------------------------
 sec "4. 机型配置关键符号"
 CFG=configs/youhua_pt1570-r10.config
-for sym in CONFIG_TARGET_rtl9617c=y CONFIG_PACKAGE_fitblk=y \
-           CONFIG_PACKAGE_tyfza1-pon-control=y CONFIG_PACKAGE_luci-ssl=y \
+for sym in CONFIG_TARGET_rtl9617c=y CONFIG_TARGET_ARCH_PACKAGES=\"aarch64_cortex-a53\" \
+           CONFIG_PACKAGE_fitblk=y CONFIG_PACKAGE_kmod-rtl-ax-ap=y \
+           CONFIG_PACKAGE_rtl9617c-pon-control=y \
+           CONFIG_PACKAGE_luci-app-rtl9617c-pon=y CONFIG_PACKAGE_luci-ssl=y \
            CONFIG_PACKAGE_uhttpd=y CONFIG_PACKAGE_tailscale=y \
            CONFIG_PACKAGE_wpad-mesh-openssl=y CONFIG_LUCI_LANG_zh_Hans=y; do
   grep -q "^${sym}$" "$CFG" && ok "$sym" || bad "$CFG 缺 $sym"
@@ -119,21 +127,25 @@ grep -q '^CONFIG_PACKAGE_luci-theme-fluent=y$' "$CFG" \
 ! grep -q 'luci-theme-vantage=y' "$CFG" \
   && ok "Vantage 已移除" || bad "$CFG 仍有 luci-theme-vantage=y（已换 Fluent）"
 grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' "$CFG" \
-  && grep -q '^CONFIG_PACKAGE_luci-app-argon-config=y$' "$CFG" \
-  && ok "argon 主题 + 设置页已开" || bad "$CFG 缺 argon 主题/设置页"
+  && grep -q '^CONFIG_PACKAGE_luci-i18n-argon-config-zh-cn=y$' "$CFG" \
+  && ok "argon 主题 + 中文语言包已开（设置页由主题 PKG_PROVIDES 提供）" \
+  || bad "$CFG 缺 argon 主题/语言包"
+! grep -q '^CONFIG_PACKAGE_luci-app-argon-config=y$' "$CFG" \
+  && ok "未写 argon-config 虚拟包（新上游由主题 PROVIDES）" \
+  || bad "$CFG 仍写 luci-app-argon-config=y（新上游是虚拟名，会被 defconfig 丢）"
 grep -q 'FLUENT_SHA=' diy-part2.sh \
   && grep -q 'LazuliKao/luci-theme-fluent' diy-part2.sh \
   && grep -q 'cp -a .fluent-src/package/luci-theme-fluent' diy-part2.sh \
   && ok "diy-part2 Fluent 拉库步骤在位" || bad "diy-part2 缺 Fluent 拉库步骤"
-# 默认主题脚本：必须排在厂商 97-rtl9617c-argon-default 之后（文件名排序），
-# 否则会被强行改回 Argon
+# 默认主题脚本：新上游 feed 的 argon 脚本叫 95-rtl9617c-argon（旧树是
+# 97-rtl9617c-argon-default）。98 必须排在它之后，否则会被改回 Argon。
 FDEF=files/etc/uci-defaults/98-pt1570-fluent-default
 if [ -f "$FDEF" ] \
    && grep -q "mediaurlbase='/luci-static/fluent'" "$FDEF" \
-   && [ "$(basename "$FDEF")" \> "97-rtl9617c-argon-default" ]; then
-  ok "Fluent 默认主题脚本在位且排在厂商 argon 脚本之后"
+   && [ "$(basename "$FDEF")" \> "95-rtl9617c-argon" ]; then
+  ok "Fluent 默认主题脚本在位且排在 feed 的 95-rtl9617c-argon 之后"
 else
-  bad "缺 $FDEF 或未设 mediaurlbase=fluent 或文件名排在 97-rtl9617c-argon-default 之前"
+  bad "缺 $FDEF 或未设 mediaurlbase=fluent 或文件名排在 95-rtl9617c-argon 之前"
 fi
 grep -q '^CONFIG_PACKAGE_luci-app-samba4=y$' "$CFG" \
   && grep -q '^CONFIG_PACKAGE_vsftpd=y$' "$CFG" \
@@ -156,6 +168,11 @@ if [ -z "$WF" ]; then
 else
 grep -q 'configs/youhua_pt1570-r10.config' "$WF" \
   && ok "引用机型配置" || bad "未引用机型配置"
+grep -q 'REPO_URL: https://github.com/crysister/rtl9617c-immortalwrt.git' "$WF" \
+  && ok "上游已切到 crysister/rtl9617c-immortalwrt" \
+  || bad "workflow 仍指向旧上游（lyq1996/rtl9617c-openwrt）"
+grep -q 'dts/rtk-taurus.dtsi' "$WF" \
+  && ok "上游基线断言为新 rtk-taurus.dtsi" || bad "workflow 仍断言旧 tyfza1.dtsi"
 grep -q 'diy-part1.sh' "$WF" && grep -q 'diy-part2.sh' "$WF" \
   && ok "diy 两段式已接入" || bad "workflow 未调用 diy 脚本"
 ! grep -qi 'wifi_diag\|CONFIG_DEVMEM' "$WF" \
@@ -359,6 +376,20 @@ if [ -d "$DRV" ]; then
     && ok "TSSI 缺表降级分支在位" || bad "TSSI 降级分支缺失（缺表会导致 probe 失败）"
   ! grep -q 'pe-core\.o' "$DRV/Makefile" \
     && ok "Makefile 无 pe-core.o 残留" || bad "Makefile 仍引用 pe-core.o"
+  grep -q 'compat\.o' "$DRV/Makefile" \
+    && test -f "$DRV/compat.c" \
+    && ok "新上游 NI 接口兼容层已接入（rtl9617c-wifi_*）" \
+    || bad "缺 compat.c / Makefile 未编 compat.o（新 upstream 下驱动会 undefined symbol）"
+  grep -q 'ARCH_REALTEK_TAURUS' "$DRV/Kconfig" \
+    && grep -q 'RTL9617C_NI' "$DRV/Kconfig" \
+    && ok "Kconfig 已改用新上游 SoC/NI 符号" \
+    || bad "Kconfig 仍依赖旧 ARCH_RTL9617C / RTL9617C_XRAM_ETH"
+  for f in board/kernel/901-pt1570-native-radio.patch \
+           board/kernel/902-pt1570-native-leds.patch \
+           board/kernel/leds-tyfza1.c board/kernel/tyfza1-led.h \
+           board/kernel/rtl9617c-wifi.h board/kernel/modules.mk; do
+    [ -f "$f" ] && ok "$f" || bad "缺 $f"
+  done
 else
   bad "缺 $DRV（overlay 无从谈起）"
 fi
@@ -378,10 +409,15 @@ grep -q '4096' scripts/patch-upstream.sh && {
 
 # ---------------------------------------------------------------
 sec "7b. R10 端口命名与面板灯（2026-11-14 真机逐口验证的接线修正）"
-grep -q 'of_machine_is_compatible("youhua,pt1570-r10")' scripts/patch-upstream.sh \
-  && grep -q 'index = 4 - port' scripts/patch-upstream.sh \
-  && ok "xram R10 命名修补在位（lan1..lan4=面板 LAN1..LAN4）" \
-  || bad "patch-upstream 缺 xram R10 命名修补"
+if grep -q 'label = "lan4"' board/dts/rtl9617c-pt1570-r10.dts \
+   && grep -q 'port@0' board/dts/rtl9617c-pt1570-r10.dts; then
+  ok "R10 端口命名改由 DTS label 提供（NI port0=LAN4 .. port3=LAN1）"
+else
+  bad "R10 DTS 缺反序端口 label（新上游没有 xram.c，必须在 DTS 中命名）"
+fi
+grep -q '新树无 rtl9617c-xram.c' scripts/patch-upstream.sh \
+  && ok "patch-upstream 对新树跳过 xram 补丁" \
+  || bad "patch-upstream 仍硬依赖旧 rtl9617c-xram.c"
 test -f files/etc/uci-defaults/96-pt1570-r10-leds \
   && ok "R10 面板灯纠正脚本在位" || bad "缺 96-pt1570-r10-leds"
 grep -q 'lan0|"\$vlan_dev"' files/etc/uci-defaults/95-pt1570-wan-default \
@@ -452,9 +488,12 @@ if [ -n "${WRT:-}" ] && [ -d "$WRT/target/linux/rtl9617c" ]; then
        "$WRT/target/linux/rtl9617c/base-files/lib/upgrade/platform.sh" \
     && ok "platform.sh 已升级为 fit_do_upgrade 流程" \
     || bad "platform.sh 仍是旧 nand_do_upgrade 流程（系统内升级会静默失败）"
-  grep -q "fw_setenv fitblk" \
+  grep -q 'fitblk' \
        "$WRT/target/linux/rtl9617c/base-files/lib/upgrade/platform.sh" \
-    && ok "RAMFS_COPY_BIN 已带 fitblk" || bad "RAMFS_COPY_BIN 缺 fitblk"
+    && ok "RAMFS_COPY_BIN 已带 fitblk（新上游写作 'fitblk fit_check_sign'）" \
+    || bad "RAMFS_COPY_BIN 缺 fitblk"
+  grep -q '^CONFIG_RTL_AX_AP=m$' "$WRT/target/linux/rtl9617c/config-6.18" \
+    && ok "WRT 已注入 CONFIG_RTL_AX_AP=m" || bad "WRT 缺 CONFIG_RTL_AX_AP=m"
   grep -q '^CONFIG_UIMAGE_FIT_BLK=y$' "$WRT/target/linux/rtl9617c/config-6.18" \
     && ok "UIMAGE_FIT_BLK=y" || bad "缺 UIMAGE_FIT_BLK（root=/dev/fit0 挂不上）"
   grep -q '^CONFIG_MTD_ROOTFS_ROOT_DEV=y$' "$WRT/target/linux/generic/config-6.18" \

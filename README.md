@@ -6,11 +6,12 @@
 支持、驱动 overlay、rootfs 默认值和防回归断言；GitHub Actions 在 runner 上克隆上游源码、
 注入定制、编译、校验产物，最后发布到 Release。
 
-- 上游基座：`lyq1996/rtl9617c-openwrt`，默认锁定已真机核实的 commit `20b4cf4`
-  （= 分支 `feature/pt1500-h10-openwrt-fixes` 的 HEAD，2026-11-07，
-   `pon: apply EPON queues per queue like stock`；写完整 40 位 SHA 才能字节级复现）
+- 上游基座（2026-11-30 切换）：`crysister/rtl9617c-immortalwrt`，默认锁定
+  `410d43d9f23fec86c199cdef7513526f251e7c89`（master HEAD，2026-11-29）。
+  新上游是 ImmortalWrt + Linux 6.18.64，pon 包改名 `rtl9617c-*`，原生 WiFi 为 rtw89。
 - 产物形态：**FIT ABI + squashfs + UBI**，`root=/dev/fit0`（固件自洽，不依赖 bootloader 注入）
-- 验证状态：**PT1570-R10 已真机验证**（启动 / 4×GE / 双频无线 / PPPoE 拨号 / 面板灯）
+- 验证状态：**PT1570-R10 在旧上游已真机验证**（启动 / 4×GE / 双频无线 / PPPoE / 面板灯）；
+  切换新上游后的构建链已做静态适配，**尚未真机复验**，请按 §8 逐项检查后再日常使用。
 
 ---
 
@@ -18,9 +19,9 @@
 
 | 项目 | 规格 |
 |---|---|
-| SoC | Realtek RTL9617C，4×ARM Cortex-A55，target `rtl9617c/generic`（`aarch64_cortex-a55`） |
+| SoC | Realtek RTL9617C，4×ARM Cortex-A55，target `rtl9617c/generic`（包架构 `aarch64_cortex-a53`，跟新上游 `CPU_TYPE`） |
 | 有线 | 4×GE（内部 GPHY 4 颗），面板标 LAN1–LAN4 |
-| 上行 | PON（`tyfza1-pon-control` 驱动，默认 VLAN `1101` + PPPoE） |
+| 上行 | PON（`rtl9617c-pon-control`，默认 VLAN `1101` + PPPoE；旧名 `tyfza1-pon-control` 在新上游不存在） |
 | 5G | RTL8852CE（PCIe0 → `phy0`），协议/信道由驱动能力推导（HE80 / auto），见 §6 |
 | 2.4G | RTL8192XBE（PCIe1 → `phy1`），协议/信道由驱动能力推导（HE20 / auto），见 §6 |
 | 存储 | SPI NAND + UBI 5 分区；rootfs 以 FIT 子镜像形式挂在 `/dev/fit0` |
@@ -29,7 +30,8 @@
 | factory 卷 | `0x1000` MAC、`0x2000` 5G 校准、`0x3000` 2.4G 校准、`0x4000` BOSA、`0x5000` PON A2H |
 
 > 面板接线（真机逐口插线确认）：芯片 NI `port0..3` **反序**对应面板 `LAN4..LAN1`。
-> 驱动命名已由 patch 修正为 `lan1..lan4` 对号入座，面板灯由 `96-pt1570-r10-leds` 纠正。
+> 新上游没有旧 `rtl9617c-xram.c`，端口名改由注入的 R10 DTS `port@N { label }` 直接给出；
+> 面板灯仍由 `96-pt1570-r10-leds` 纠正。
 
 ---
 
@@ -45,7 +47,7 @@
 
    | 输入 | 默认 | 说明 |
    |---|---|---|
-   | `source_ref` | `20b4cf4…` | 上游 commit / 分支。默认 = `feature/pt1500-h10-openwrt-fixes` @ `20b4cf4`（2026-11-07 真机核实基线）；**不要改成 `main` / `refactor`**，那是另外的代码线（详见 §11「上游基座」） |
+   | `source_ref` | `410d43d…` | 上游 commit / 分支。默认 = `crysister/rtl9617c-immortalwrt` master @ `410d43d`（2026-11-29）；换 commit 要重新核对适配层（详见 §11） |
    | `target_model` | `youhua_pt1570_r10` | **选谁编谁**，只产出所选机型的固件 |
    | `upload_release` | `true` | 发布到固定 tag 的滚动 Release |
    | `prune_release` | `true` | 发布后删除该 Release 里不属于本次产物的旧附件（只留最新一套，见 §5.4） |
@@ -94,7 +96,7 @@ sysupgrade -n /tmp/openwrt-...-youhua_pt1570_r10-squashfs-sysupgrade-20261114-15
 | 管理地址 | `192.168.1.1`（root 无密码，首登请自行设置） |
 | 主机名 | 跟随机型，如 `PT1570-R10` |
 | 时区 | `Asia/Shanghai`，NTP 用国内源（aliyun / tencent / ntsc / cn.pool） |
-| WAN | `pon0.1101`（8021q）+ PPPoE + PON FE(`offload=1`)，账号密码留空待填 |
+| WAN | `pon0.1101`（8021q）+ PPPoE，账号密码留空待填（新 pon 栈没有 `offload` 开关，FE 数据面由驱动在链路 up 时自开） |
 | 5G | SSID `TYFZA1-5G-<MAC末4位>`，**WPA2-PSK / `12345678`**（与 ITB 原厂一致），htmode/信道交还驱动推导（预期 HE80 / auto） |
 | 2.4G | SSID `TYFZA1-<MAC末4位>`，**WPA2-PSK / `12345678`**（与 ITB 原厂一致），htmode/信道交还驱动推导（预期 HE20 / auto） |
 | 面板灯 | 跟随真实网口（EPHY0..3 → LAN4..LAN1） |
@@ -150,11 +152,12 @@ checkout → CRLF 归一化 → 释放磁盘/装依赖 → 克隆上游(锁 comm
   上游打标时未 bump），配套中文语言包 `luci-i18n-fluent-zh-cn`，
   主题自带设置页「系统 → Fluent Theme」（`/etc/config/fluent`）；
   不追 main 分支：main 依赖 `+flock`，本环境没有 `flock` 包，会被 defconfig 丢包。
-  主题不以静态文件注入 `files/`；`luci-theme-argon` + `luci-app-argon-config` 来自
-  kenzok8 feed（`feeds.conf.default` 已钉 commit），与 Fluent 并存。
-  **默认主题是 Fluent**，由 `files/etc/uci-defaults/98-pt1570-fluent-default` 设定；
-  该脚本必须排在厂商的 `97-rtl9617c-argon-default`（无条件设 Argon）之后，靠文件名
-  排序生效（`98` > `97`），且只在主题「未设置 / 仍是 argon、bootstrap」时才改，
+  主题不以静态文件注入 `files/`；`luci-theme-argon` 来自新上游
+  `immortalwrt/luci`（`PKG_PROVIDES:=luci-app-argon-config`，不再单独装虚拟包），
+  与 Fluent 并存。**默认主题是 Fluent**，由
+  `files/etc/uci-defaults/98-pt1570-fluent-default` 设定；
+  该脚本必须排在 feed 的 `95-rtl9617c-argon` 之后，靠文件名排序生效（`98` > `95`），
+  且只在主题「未设置 / 仍是 argon、bootstrap」时才改，
   不覆盖用户手动选择的其它主题。Argon 仍可在「系统 → 语言和界面」切换。
   局域网服务（samba4 / vsftpd / upnp / wol）直接写进
   `configs/youhua_pt1570-r10.config` 的 `CONFIG_PACKAGE_*`，由 `diy-part2` 第 6 节断言防丢包。
@@ -295,13 +298,17 @@ SSH / LuCI 都仍可用。唯一需要真机确认的是：驱动起来后 `iw d
 │   ├── etc/uci-defaults/99-pt1570-fit          # 时区/主机名/FIT 接线兜底
 │   └── lib/firmware/realtek/tyfza1/            # WiFi AP 固件 + 70 张射频表（RFE50 + RFE54）
 ├── board/
-│   ├── dts/rtl9617c-pt1570-r10.dts  # 板级 DTS（root=/dev/fit0 自洽启动、按键修正）
+│   ├── dts/rtl9617c-pt1570-r10.dts  # R10 板级 DTS（基于新上游 rtk-taurus.dtsi）
+│   ├── dts/rtl9617c-tyfza1-4ge.dts  # 上游缺失的 4GE 板型（未真机验证）
 │   ├── devices/pt1570-r10.mk.inc    # image/Makefile 的 Device 定义片段
-│   └── wifi/rtl_ax_ap/              # 已真机验证的驱动全套（PE IRAM revert 版）
+│   ├── devices/tyfza1-4ge.mk.inc    # 4GE 的 Device 定义片段
+│   ├── kernel/                      # 新上游缺失的内核适配层：901/902 patch、tyfza1 LED、
+│   │                                # rtl9617c-wifi.h、tyfza1-led.h、modules.mk
+│   └── wifi/rtl_ax_ap/              # 已真机验证的驱动全套（PE IRAM revert）+ compat.c
 ├── scripts/
-│   ├── apply-board.sh               # 注入 DTS + Device + sysupgrade 白名单
+│   ├── apply-board.sh               # 注入 DTS + Device + board.d case + 内核适配层
 │   ├── overlay-wifi-driver.sh       # 整套替换驱动（含 pe-tx-code.h md5 强校验）
-│   ├── patch-upstream.sh            # 上游修补：factory 284 / fitblk 上限 / R10 端口命名
+│   ├── patch-upstream.sh            # 上游修补：fitblk 上限 / 新树跳过 factory 与 xram 补丁
 │   ├── preflight.sh                 # 静态自检，编译前跑，任何 FAIL 立即终止
 │   ├── verify-rf-tables.py          # 70 张表逐字段模拟驱动解析器
 │   └── verify-fit-boot.py           # 产物 FIT 结构 + bootargs 可启动性校验
@@ -445,43 +452,45 @@ Actions 日志里 `Restore toolchain & host tools cache` 是否显示 `Cache res
 
 ## 11. 上游与致谢
 
-### 上游基座（锁定的 commit 是什么）
+### 上游基座（2026-11-30 起）
 
-`source_ref` 的默认值 `20b4cf4490ca55cc406d07e391691efa8cd8a087` 不是随手取的，它对应：
+`source_ref` 的默认值 `410d43d9f23fec86c199cdef7513526f251e7c89` 对应：
 
 | 项目 | 值 |
 |---|---|
-| 仓库 | `lyq1996/rtl9617c-openwrt` |
-| 分支 | `feature/pt1500-h10-openwrt-fixes`（**该分支 HEAD 就是这个 SHA**） |
-| 作者 / 时间 | Leo，2026-11-07 19:45（北京时间） |
-| 提交标题 | `pon: apply EPON queues per queue like stock` |
-| 改动 | `package/tyfza1-pon-control/src/{pon-backend.h,pon-oamd.c}`、`.../uci-defaults/90-tyfza1-pon-wan` |
-
-内容是把 `epon_sla` 里"整条 TCONT 重写"改成"逐队列更新 VOQ map / VSTBL credit / token bucket"，
-对齐厂商固件的 `dal_rtl8277c_ponmac_queue_add()` 行为。
+| 仓库 | `crysister/rtl9617c-immortalwrt` |
+| 分支 | `master`（该时刻 HEAD） |
+| 时间 | 2026-11-29 10:30 UTC |
+| 提交标题 | `rtl9617c: dts: fix TYFZA1 realtek,uni-ports mapping to <4 2 1 0>` |
+| 基座 | ImmortalWrt + Linux 6.18.64；feeds 含 `crysister/rtl9617c-packages` |
 
 **为什么用完整 40 位 SHA**：Clone 步骤是 `git fetch --depth=1 origin "$SOURCE_REF"` 后
-`checkout FETCH_HEAD`。写分支名会随上游前进而漂移——镜像内容变、缓存 key 失效、
-"上次能跑这次不行"无法复现。写 SHA 才能字节级复现。
+`checkout FETCH_HEAD`。写 `master` 会随上游前进而漂移——镜像内容变、缓存 key 失效、
+"上次能跑这次不行"无法复现。写 SHA 才能字节级复现。按 SHA 拉取失败时会回退 `master`
+并打 warning，看到 warning 要重新核对适配层再更新锁定值。
 
-**为什么不能换成 `main` / `refactor`**：
+**换上游后本仓库做了什么适配**（详见 `scripts/apply-board.sh` / `patch-upstream.sh`）：
 
-| 分支 | HEAD | 说明 |
-|---|---|---|
-| `feature/pt1500-h10-openwrt-fixes` | `20b4cf4`（2026-11-07） | ✅ 本仓库基线，真机验证过 |
-| `main` | `cea9938`（2026-10-29） | 早已停更，缺 PON 队列修复 |
-| `refactor`（上游默认分支） | `13ebc89`（2026-11-13） | net 层 ni/fe 拆分 + RTL8221B PHY 内置补丁，**另一条开发线** |
+| 差异 | 适配方式 |
+|---|---|
+| 没有 `rtl9617c-tyfza1.dtsi` / `rtl9617c-tyfza1-4ge.dts` | R10 与 4GE 的板级 DTS 全量放进 `board/dts/`，基于 `rtk-taurus.dtsi` 重写，自带 `chosen.rootdisk` / fit 卷 / `root=/dev/fit0` |
+| 没有 `rtl9617c-xram.c`（端口命名靠 DTS label） | 不再打 `index = 4 - port` 运行时补丁，R10 DTS 直接写 `port@0=lan4 … port@3=lan1` |
+| 没有 `rtl_ax_ap` 驱动（默认 rtw89） | 注入 901/902 内核 patch + `modules.mk` + `leds-tyfza1.c` + 两个 linux 头；`compat.c` 把旧 NI 接口映射到新的 `rtl9617c_ni_fe_setup_tc`，peer_route/id 返回 `-EOPNOTSUPP`（**WiFi FE 卸载不可用，但 AP 不受阻**） |
+| `tyfza1-pon-control` → `rtl9617c-pon-control` | config / DEVICE_PACKAGES / 断言全部改名；PON 包需要 Rust cargo，CI 自动补 `aarch64-unknown-linux-musl` target |
+| 新 pon 的 `/etc/config/pon` 没有 `wan_vlan` / `offload` | `95-pt1570-wan-default` 改写：只补 `mode`（空值时 `xgpon`）+ 建 `pon0.1101` + 把 `wan` 指到它；FE 由驱动 `enable_datapath()` 自管，不再写死选项 |
+| 新 `luci-theme-argon` 依赖 `+wget-any` | config 显式加 `CONFIG_PACKAGE_wget-ssl=y`（PROVIDES wget-any），避免 defconfig 因依赖不可满足丢主题 |
+| `platform.sh` 已是 `fit_do_upgrade` | 不再打旧 `nand_do_upgrade` 补丁；只校验 `RAMFS_COPY_BIN` 含 fitblk |
+| `97-rtl9617c-argon-default` → `95-rtl9617c-argon` | 98 号 Fluent 默认主题脚本依然排在其后 |
+| `aarch64_cortex-a55` → `aarch64_cortex-a53` | 与上游 `CPU_TYPE:=cortex-a53` 对齐（DTS CPU 仍是 A55） |
 
-后两者会与本仓库的 xram 端口映射（`index = 4 - port`）、PON 默认值、factory 284 补丁相互冲突，
-换之前必须重新真机验证。
-
-**分支前进后怎么办**：Clone 步骤在按 SHA 拉取失败时会回退到该分支并打 `::warning::`。
-分支 HEAD 目前仍等于锁定 SHA，所以回退是等价的；一旦上游推进这个分支，回退就不再等价——
-看到那条 warning 时，先核对新提交再决定是否更新锁定值（同时要重跑真机验证）。
+> ⚠️ 这些适配只做到"能编译、结构自洽"；`rtl_ax_ap` 的 FE 卸载在新上游缺失，
+> 新 PON/flow 栈与旧驱动的交互也未实测。**切上游后必须重新真机验证**（见 §8）。
+> 若实测无线异常，可先在 `configs/` 里改用上游 rtw89 包（`kmod-rtw89-8852ce`
+> / `kmod-rtw89-8192xbe` / `rtl8852ce-ap-firmware`）并移除 `CONFIG_PACKAGE_kmod-rtl-ax-ap=y`。
 
 ### 致谢
 
-- 源码基座：[`lyq1996/rtl9617c-openwrt`](https://github.com/lyq1996/rtl9617c-openwrt)
+- 源码基座：[`crysister/rtl9617c-immortalwrt`](https://github.com/crysister/rtl9617c-immortalwrt)（原 `lyq1996/rtl9617c-openwrt` 用于驱动/DTS 真机依据）
 - 驱动参考：`dreamtekcat/PonWRT-TYFZA1`（pt1570 分支，PE IRAM revert 版）
 - Workflow 结构参考：P3TERX `Actions-OpenWrt`
 - DTS 依据：PT1570-R10 真机 `/proc/device-tree` 全量导出（447 个属性）交叉核对

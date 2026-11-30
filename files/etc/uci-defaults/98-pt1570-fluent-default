@@ -1,9 +1,9 @@
 #!/bin/sh
 # PT1570-R10：默认 LuCI 主题设为 Fluent（PT1570-R10-CI 注入）
 #
-# 执行顺序要点：uci-defaults 按文件名排序执行，厂商包里的
-# 97-rtl9617c-argon-default 会无条件把 luci.main.mediaurlbase 设成 argon，
-# 所以本脚本必须排在它之后（98 > 97），否则又被改回 Argon。
+# 执行顺序要点：uci-defaults 按文件名排序执行。旧上游是
+# 97-rtl9617c-argon-default，新 crysister feed 改叫 95-rtl9617c-argon；
+# 它会在未设置/bootstrap 时切到 Argon，本脚本必须排在它之后（98 > 95）。
 #
 # 只在“没选过”或“还是 argon/bootstrap”时才改，保留用户自己手动选的主题
 # （例：切到 material 后，升级固件不会被强行拉回 Fluent）。

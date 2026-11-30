@@ -11,8 +11,8 @@
 #      （PE IRAM revert；含 pe-tx-code.h，md5 校验在 overlay 脚本内）
 #      ⚠️ 因此 workflow 不再需要 "Build PE firmware" 现场编译步骤——
 #         那一步编出的正是已知坏版 PE 头文件，会被这里直接覆盖。
-#   3) 修补上游包内脚本（tyfza1-factory：flash-calibration.bin 必须是
-#      精确 284 字节，4096 会 -EINVAL 导致两颗 WiFi 芯片 probe 失败）
+#   3) 修补上游（fitblk 64MiB 上限；新树无 tyfza1-factory，权威副本由 files/ 注入）
+#      + 注入 rtl_ax_ap 所需内核适配层（Kconfig patch / tyfza1 LED / modules.mk）
 # ================================================================
 set -euo pipefail
 

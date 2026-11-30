@@ -2,11 +2,11 @@
 # PT1570-R10：面板 LAN 灯跟随真实网口（2026-11-14 真机逐口验证）。
 #
 # 4 个内部 GPHY 的链路灯 LED_EPHY0..3 接在 NI port0..3 上，而 PCB 把 port0..3
-# 反序接到面板：port0=LAN4、port1=LAN3、port2=LAN2、port3=LAN1（驱动命名已由
-# patch-upstream.sh 按 index = 4 - port 修正为 lan1..lan4）。
-# 上游 01_leds / 94-tyfza1-leds 的默认分支把 EPHY0..3 依次绑到 lan1..lan4，
+# 反序接到面板：port0=LAN4、port1=LAN3、port2=LAN2、port3=LAN1。新上游没有旧
+# rtl9617c-xram.c 的 index=4-port 补丁，R10 DTS 已按丝印命名 lan1..lan4。
+# apply-board.sh 给 01_leds 注入的 R10 case 仍按 EPHY0..3 -> lan1..lan4 生成，
 # 会让每盏灯点亮错误的网口。这里只在灯仍是"生成默认绑定"（EPHYi -> lan(i+1)）
-# 时纠正；用户改过的绑定一律不碰。执行序 94（上游）-> 95（WAN）-> 本脚本。
+# 时纠正；用户改过的绑定一律不碰。执行序 01(board.d) -> 95(WAN) -> 本脚本。
 [ "$(board_name)" = "youhua,pt1570-r10" ] || exit 0
 
 . /lib/functions.sh

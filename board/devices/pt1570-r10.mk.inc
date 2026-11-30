@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # 插入到 target/linux/rtl9617c/image/Makefile 的 $(eval $(call BuildImage)) 之前。
-# 产物规则与 lyq1996 树里 tianyi_tyfza1_2p5g 一致：FIT + external-static-with-rootfs。
-# 唯一区别是 profile / DTS / board_name（PT1570-R10 有自己的 compatible）。
-# ⚠️ DTS 侧已从 2.5G 板改用 4GE 板定义（2026-11-09 真机 FDT 实证：4×GE）。
+# 产物规则沿用 crysister/rtl9617c-immortalwrt 的 FIT + external-static-with-rootfs。
+# 2026-11-30 适配：pon 包改名为 rtl9617c-pon-control / luci-app-rtl9617c-pon；
+# WiFi 由注入的 kmod-rtl-ax-ap 提供（新上游默认走 rtw89）。
 
 define Device/youhua_pt1570_r10
   DEVICE_VENDOR := Youhua
@@ -16,7 +16,8 @@ define Device/youhua_pt1570_r10
   SUPPORTED_DEVICES += youhua,pt1570-r10
   DEVICE_DTS := rtl9617c-pt1570-r10
   DEVICE_DTS_DIR := ../dts
-  DEVICE_PACKAGES := fitblk kmod-rtl-ax-ap tyfza1-pon-control luci-app-tyfza1-pon \
+  DEVICE_PACKAGES := fitblk kmod-rtl-ax-ap rtl9617c-pon-control luci-app-rtl9617c-pon \
+	luci-app-rtl9617c-qos-v2 \
 	ubi-utils nand-utils iw wpad-mesh-openssl wifi-scripts wireless-regdb \
 	kmod-gpio-button-hotplug kmod-usb3 kmod-usb-storage kmod-usb-storage-uas \
 	block-mount kmod-fs-vfat kmod-fs-ext4 kmod-nls-utf8 \

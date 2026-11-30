@@ -1,0 +1,34 @@
+From: PT1570-R10-CI <ci@local>
+Subject: [PATCH] leds: add the TYFZA1 LED controller used by rtl_ax_ap
+
+Ported from lyq1996/rtl9617c-openwrt @ 20b4cf4 (209-native-leds.patch).
+The new upstream only has LEDS_REALTEK_TAURUS, which does not export
+tyfza1_led_register()/tyfza1_led_unregister() needed by the verified
+rtl_ax_ap driver. ARCH_RTL9617C was renamed to ARCH_REALTEK_TAURUS.
+
+---
+diff --git a/drivers/leds/Kconfig b/drivers/leds/Kconfig
+--- a/drivers/leds/Kconfig
++++ b/drivers/leds/Kconfig
+@@ -1,4 +1,10 @@
+ # SPDX-License-Identifier: GPL-2.0-only
++
++config LEDS_TYFZA1
++	bool "TYFZA1 native LED controller"
++	depends on ARCH_REALTEK_TAURUS && LEDS_CLASS && GPIOLIB && OF
++	select LEDS_TRIGGERS
++
+ config LEDS_GPIO_REGISTER
+ 	bool
+ 	help
+diff --git a/drivers/leds/Makefile b/drivers/leds/Makefile
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -1,5 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0
+ 
++obj-$(CONFIG_LEDS_TYFZA1)	+= leds-tyfza1.o
++
+ # LED Core
+ obj-$(CONFIG_NEW_LEDS)			+= led-core.o
+ obj-$(CONFIG_LEDS_CLASS)		+= led-class.o

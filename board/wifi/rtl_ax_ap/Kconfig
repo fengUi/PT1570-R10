@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-only
 config RTL_AX_AP
 	tristate "TYFZA1 RTL8852C/RTL8192XB native AP backend"
-	depends on PCI && ARCH_RTL9617C && MAC80211 && RTL9617C_XRAM_ETH
+	# crysister/rtl9617c-immortalwrt renamed the SoC/NI symbols:
+	#   ARCH_RTL9617C -> ARCH_REALTEK_TAURUS
+	#   RTL9617C_XRAM_ETH -> RTL9617C_NI
+	# LEDS_TYFZA1 is injected by 902-pt1570-native-leds.patch and must be =y,
+	# otherwise tyfza1_led_register() (used by pci.c) is undefined.
+	depends on PCI && ARCH_REALTEK_TAURUS && MAC80211 && RTL9617C_NI && LEDS_TYFZA1
 	select FW_LOADER
-	select LEDS_TYFZA1
 	select MAC80211_LEDS
 	help
 	  Native PCI endpoint identity, AP power, calibration and channel12 WCPU

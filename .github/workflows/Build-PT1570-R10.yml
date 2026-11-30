@@ -10,12 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: '上游 commit / 分支。默认 = feature/pt1500-h10-openwrt-fixes @ 20b4cf4（2026-11-07，已真机核实的基线），一般不要改'
+        description: '上游 commit / 分支。默认 = crysister/rtl9617c-immortalwrt @ master HEAD 410d43d（2026-11-29），一般不要改'
         required: false
-        default: '20b4cf4490ca55cc406d07e391691efa8cd8a087'
+        default: '410d43d9f23fec86c199cdef7513526f251e7c89'
         type: string
       target_model:
-        description: '选择要编译的机型（只产出所选机型的固件）。youhua_pt1570_r10=友华 PT1570-R10(默认/真机已验证)；tianyi_tyfza1_2p5g=天邑 TYFZA1 2.5G；tianyi_tyfza1_4ge=天邑 TYFZA1 4GE；youhua_pt1500_h10_2p5g=友华 PT1500-H10 2.5G（这三个为上游机型，未在本仓库真机验证）'
+        description: '选择要编译的机型（只产出所选机型的固件）。youhua_pt1570_r10=友华 PT1570-R10(默认/真机已验证)；tianyi_tyfza1_2p5g=天邑 TYFZA1 2.5G(上游机型，未验证)；tianyi_tyfza1_4ge=天邑 TYFZA1 4GE(本仓库注入，未验证)；youhua_pt1500_h10_2p5g=友华 PT1500-H10 2.5G(上游机型，未验证)'
         required: false
         default: 'youhua_pt1570_r10'
         type: choice
@@ -51,20 +51,16 @@ env:
   DEBIAN_FRONTEND: noninteractive
   FORCE_UNSAFE_CONFIGURE: 1
   BUILD_ROOT: /workdir
-  REPO_URL: https://github.com/lyq1996/rtl9617c-openwrt.git
-  # 锁定基线 20b4cf4490ca55cc406d07e391691efa8cd8a087 的出处（便于以后追溯）：
-  #   仓库/分支：lyq1996/rtl9617c-openwrt @ feature/pt1500-h10-openwrt-fixes（该分支 HEAD）
-  #   时间/作者：2026-11-07 19:45 +08，Leo
-  #   标题：pon: apply EPON queues per queue like stock
-  #   （epon_sla 由"整条 TCONT 重写"改为逐队列更新，对齐厂商固件行为）
+  REPO_URL: https://github.com/crysister/rtl9617c-immortalwrt.git
+  # 锁定基线 410d43d9f23fec86c199cdef7513526f251e7c89 的出处（便于以后追溯）：
+  #   仓库/分支：crysister/rtl9617c-immortalwrt @ master（当前 HEAD）
+  #   时间：2026-11-29 10:30 UTC
+  #   标题：rtl9617c: dts: fix TYFZA1 realtek,uni-ports mapping to <4 2 1 0>
   #
   # 为什么写完整 40 位 SHA：下面用 `git fetch --depth=1 origin "$SOURCE_REF"` 精确检出。
   # 用分支名会随上游前进而漂移，镜像内容与缓存 key（pt1570-tc-<SOURCE_HASH>-…）都会失效。
-  #
-  # ⚠️ 不要改成 main / refactor：上游默认分支已切到 refactor（net 层 ni/fe 拆分的另一条线），
-  #    main 则停在 2026-10-29 的 cea9938。换线会与本仓库的 xram 端口映射、PON 默认值、
-  #    factory 284 补丁相互冲突，必须重新真机验证后才可换。
-  SOURCE_REF: ${{ github.event.inputs.source_ref || '20b4cf4490ca55cc406d07e391691efa8cd8a087' }}
+  # 上游默认分支是 master，回退拉取也用它；换 commit 后需要重新真机验证。
+  SOURCE_REF: ${{ github.event.inputs.source_ref || '410d43d9f23fec86c199cdef7513526f251e7c89' }}
   # 本次要编译的机型（workflow_dispatch 下拉选择，diy-part2/校验/Release 全跟随它）
   TARGET_MODEL: ${{ github.event.inputs.target_model || 'youhua_pt1570_r10' }}
   # 注意：必须用 inputs.*（布尔上下文）。github.event.inputs.* 是字符串，
@@ -108,7 +104,7 @@ jobs:
           done < <(find "$GITHUB_WORKSPACE" -name .git -prune -o -type f \
               \( -name '*.sh' -o -name '*.py' -o -name '*.mk.inc' -o -name '*.mk' \
                  -o -name '*.c' -o -name '*.h' -o -name '*.uc' \
-                 -o -name '*.dts' -o -name '*.dtsi' \
+                 -o -name '*.dts' -o -name '*.dtsi' -o -name '*.patch' \
                  -o -path '*/files/etc/*' \) -print0)
           echo "LINE_ENDING_OK normalized=$n"
 
@@ -138,9 +134,17 @@ jobs:
             python3 python3-docutils python3-pip python3-ply python3-pyelftools \
             qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
-          # tyfza1-pon-control（Rust）交叉编译需要该 target std
+          # rtl9617c-pon-control 的 OMCI 部分用 Rust 编译（新上游 feed 的
+          # submodule），需要 cargo + aarch64-unknown-linux-musl target。
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal
+            . "$HOME/.cargo/env"
+          fi
           if command -v rustup >/dev/null 2>&1; then
             rustup target add aarch64-unknown-linux-musl
+          else
+            echo "::warning::rustup 不可用；rtl9617c-pon-control 可能编译失败"
           fi
 
           sudo mkdir -p "$BUILD_ROOT"
@@ -157,21 +161,18 @@ jobs:
           cd "$BUILD_ROOT"
           git clone "$REPO_URL" --depth=1 openwrt
           cd openwrt
-          # 优先按锁定的 commit 检出；失败回退到已验证分支。
-          # 该分支（feature/pt1500-h10-openwrt-fixes）的 HEAD 目前仍等于锁定 SHA，
-          # 所以回退拿到的是同一个提交；一旦上游推进了这个分支，回退就不再等价，
-          # 届时日志里会出现上面的 warning，需要重新核对后再定新的锁定值。
+          # 优先按锁定的 commit 检出；失败回退 master（并打 warning 提示重新锁 SHA）。
           if ! git fetch -q --depth=1 origin "$SOURCE_REF"; then
-            echo "::warning::按 commit 拉取失败，回退 feature/pt1500-h10-openwrt-fixes"
-            git fetch -q --depth=1 origin feature/pt1500-h10-openwrt-fixes
-            echo "SOURCE_REF=feature/pt1500-h10-openwrt-fixes" >> "$GITHUB_ENV"
+            echo "::warning::按 commit 拉取失败，回退 master；请重新核对锁定 SHA"
+            git fetch -q --depth=1 origin master
+            echo "SOURCE_REF=master" >> "$GITHUB_ENV"
           fi
           git checkout -q FETCH_HEAD
           echo "SOURCE_HASH=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           ln -sfn "$BUILD_ROOT/openwrt" "$GITHUB_WORKSPACE/openwrt"
 
           test -f target/linux/rtl9617c/image/Makefile
-          test -f target/linux/rtl9617c/dts/rtl9617c-tyfza1.dtsi
+          test -f target/linux/rtl9617c/dts/rtk-taurus.dtsi
           echo "source: $(git rev-parse HEAD)"
 
       # =========================================================
@@ -562,7 +563,7 @@ jobs:
             echo "| 项目 | 值 |"
             echo "|---|---|"
             echo "| 机型 | \`${TARGET_MODEL}\` |"
-            echo "| 源码 | lyq1996/rtl9617c-openwrt @ \`${SOURCE_HASH}\` |"
+            echo "| 源码 | crysister/rtl9617c-immortalwrt @ \`${SOURCE_HASH}\` |"
             echo "| 编译时间 | ${FW_TS:-$(date '+%Y-%m-%d %H:%M:%S')} (Shanghai) |"
             echo ""
             echo '```'

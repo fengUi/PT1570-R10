@@ -225,7 +225,8 @@ echo "---- [5/7] 两次 defconfig（最慢的一步） ----"
 sed -i 's|^CONFIG_PACKAGE_uboot-envtools=y|# CONFIG_PACKAGE_uboot-envtools is not set|' .config
 
 make defconfig
-for sym in tyfza1-pon-control luci-ssl uhttpd fitblk tailscale \
+for sym in rtl9617c-pon-control luci-app-rtl9617c-pon luci-app-rtl9617c-qos-v2 \
+           kmod-rtl-ax-ap luci-ssl uhttpd fitblk tailscale \
            luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
            luci-app-samba4 samba4-server vsftpd \
            luci-app-upnp miniupnpd-nftables luci-app-wol \
@@ -276,23 +277,23 @@ else
     || fail "未勾 build_initramfs，但 initramfs 仍被启用（会多编一次内核）"
   echo "  OK   initramfs-recovery 已关闭"
 fi
-for sym in tyfza1-pon-control luci-ssl uhttpd fitblk tailscale \
+for sym in rtl9617c-pon-control luci-app-rtl9617c-pon luci-app-rtl9617c-qos-v2 \
+           kmod-rtl-ax-ap luci-ssl uhttpd fitblk tailscale \
            luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
            luci-app-samba4 samba4-server vsftpd \
            luci-app-upnp miniupnpd-nftables luci-app-wol \
            luci-theme-fluent luci-i18n-fluent-zh-cn \
-           luci-theme-argon luci-app-argon-config \
-           luci-i18n-argon-config-zh-cn \
+           luci-theme-argon luci-i18n-argon-config-zh-cn \
            kmod-fs-ext4 kmod-fs-vfat kmod-nls-utf8 kmod-usb-storage \
            kmod-usb-storage-uas wpad-mesh-openssl; do
   grep -q "^CONFIG_PACKAGE_${sym}=y$" .config \
     || fail "$sym 在两次 defconfig 后被丢弃"
   echo "  OK   $sym"
 done
-# 两套主题并存（2026-11-18 用户确认）：argon 由设备 profile 的 DEVICE_PACKAGES
-# 与 pon 包依赖强选，配置里也显式打开；默认主题由 files/etc/uci-defaults/
-# 98-pt1570-fluent-default 设为 Fluent（必须排在厂商的 97-rtl9617c-argon-default
-# 之后，否则又被改回 Argon），Argon 仍可在「系统→语言和界面」切换。
+# 两套主题并存：argon 由新上游 immortalwrt/luci 提供（PKG_PROVIDES
+# luci-app-argon-config，不再单独断言这个虚拟名）；默认主题由
+# files/etc/uci-defaults/98-pt1570-fluent-default 设为 Fluent，排在 feed 的
+# 95-rtl9617c-argon 之后，Argon 仍可在「系统→语言和界面」切换。
 echo "  OK   Fluent 默认 + argon 并存（Fluent 设置页随包编译）"
 
 # files/ 静态注入已废弃：主题一律走 package 源码构建，残留文件说明有旧缓存
@@ -312,8 +313,14 @@ grep -q '^CONFIG_UIMAGE_FIT_BLK=y$' target/linux/rtl9617c/config-6.18 \
 grep -q '^CONFIG_MTD_ROOTFS_ROOT_DEV=y$' target/linux/generic/config-6.18 \
   || fail "generic config-6.18 缺少 CONFIG_MTD_ROOTFS_ROOT_DEV=y"
 echo "  OK   UIMAGE_FIT_BLK + MTD_ROOTFS_ROOT_DEV"
+# 新上游默认不带 rtl_ax_ap / tyfza1 LED 符号，apply-board.sh 必须已经注入。
+grep -q '^CONFIG_RTL_AX_AP=m$' target/linux/rtl9617c/config-6.18 \
+  || fail "target config-6.18 缺 CONFIG_RTL_AX_AP=m（apply-board.sh 未生效？）"
+grep -q '^CONFIG_LEDS_TYFZA1=y$' target/linux/rtl9617c/config-6.18 \
+  || fail "target config-6.18 缺 CONFIG_LEDS_TYFZA1=y（rtl_ax_ap 会 undefined symbol）"
+echo "  OK   RTL_AX_AP + LEDS_TYFZA1（移植层已注入）"
 
-# 默认 WAN = pon0.1101 + PPPoE + PON FE（2026-11-11 真机实证——仅 R10 验证过）。
+# 默认 WAN = pon0.1101 + PPPoE（2026-11-11 真机实证——仅 R10 验证过）。
 # 其它机型的上行 VLAN 未在本仓库验证，不带这套默认值，由上游默认配置接管。
 WAN_DEF=files/etc/uci-defaults/95-pt1570-wan-default
 if [ "$PROFILE" = "youhua_pt1570_r10" ]; then
@@ -321,11 +328,15 @@ if [ "$PROFILE" = "youhua_pt1570_r10" ]; then
     || fail "缺少默认 WAN 的 uci-defaults 脚本"
   grep -q 'wan_vlan=1101' "$WAN_DEF" \
     || fail "默认上网 VLAN 未设为 1101"
-  grep -q "pon.pon.offload='1'" "$WAN_DEF" \
-    || fail "默认未打开 PON FE(offload=1)，单播上行会全丢"
+  grep -q 'network.wan.proto=.pppoe.' "$WAN_DEF" \
+    || fail "默认 WAN 未设为 PPPoE"
+  # 新 pon 包（rtl9617c-pon-control）的 /etc/config/pon 没有 offload 选项，
+  # FE 数据面由驱动 enable_datapath() 自管；脚本里再写 uci 开关属于误导。
+  ! grep -q 'pon\.pon\.offload' "$WAN_DEF" \
+    || fail "$WAN_DEF 仍在写新栈不存在的 pon.pon.offload"
   ! grep -q "type='8021q'" "$WAN_DEF" \
     || fail "uci 值里出现了字面单引号，netifd 认不出设备类型"
-  echo "  OK   default WAN -> pon0.1101 (pppoe) + PON FE on"
+  echo "  OK   default WAN -> pon0.1101 (pppoe)，FE 由驱动自管"
 else
   # 同步删掉资产树与源码树两份副本，避免 payload 校验 MISMATCH / 镜像带错 VLAN
   rm -f "$WAN_DEF" "$ASSETS/files/etc/uci-defaults/95-pt1570-wan-default"

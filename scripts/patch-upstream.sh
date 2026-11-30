@@ -4,7 +4,14 @@
 # 用法：
 #   ASSETS=<资产目录> WRT=<源码树> bash scripts/patch-upstream.sh
 #
-# 修三件事：
+# 2026-11-30 适配 crysister/rtl9617c-immortalwrt：
+#   - pon 包改名为 rtl9617c-pon-control，且不再带 tyfza1-factory；
+#     包内修补整段跳过，权威副本由 files/etc/init.d/tyfza1-factory 注入。
+#   - 新树 generic/pending-6.18 的 fitblk 补丁是带 refcount 的新版，
+#     kfree(fit) 有三处，必须全部改成 kvfree。
+#   - 新树没有 rtl9617c-xram.c；R10 端口命名改由 DTS label 直接给出。
+#
+# 修三件事（旧树语义，新树按上面的差异适配）：
 #   1. package/tyfza1-pon-control/files/tyfza1-factory 的 factory_blob() 参数错位：
 #      函数签名是 factory_blob <offset> <size> <dest>，但结尾写的是
 #        mv "$tmp" "$2"
@@ -27,8 +34,10 @@ FW_DIR="$ASSETS/files/lib/firmware/realtek/tyfza1"
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
 # ---------- 1. tyfza1-factory: factory_blob 目标参数 ----------
-[ -f "$FACTORY" ] || fail "找不到 $FACTORY（上游目录结构变了？）"
-
+if [ ! -f "$FACTORY" ]; then
+  echo "新上游无 $FACTORY（pon 包改名/重构），跳过包内修补；"
+  echo "使用 files/etc/init.d/tyfza1-factory（已含 284 字节修复与兜底）作为权威副本"
+else
 if grep -q 'mv "\$tmp" "\$2"' "$FACTORY"; then
   python3 - "$FACTORY" <<'PY'
 import pathlib, sys
@@ -105,6 +114,7 @@ grep -q 'factory_blob \$((0x2000)) 284' "$FACTORY" \
   || fail 'factory_blob 8852ce 调用点与预期不符（上游改动？）'
 grep -q 'factory_blob \$((0x3000)) 284' "$FACTORY" \
   || fail 'factory_blob 8192xbe 调用点与预期不符（上游改动？）'
+fi
 
 # ---------- 2. WiFi AP 固件齐全性 ----------
 # 上游没有任何包提供这些 bin，缺一个驱动就 request_firmware -2 直接失败。
@@ -165,16 +175,18 @@ p = pathlib.Path(sys.argv[1])
 text = p.read_text(encoding='utf-8')
 subs = [
     # 上游原文是 "#define FIT_MAX_PAGES\t\t1024"（两个 TAB），用 \s+ 容错匹配
-    (r'#define\s+FIT_MAX_PAGES\s+1024\b', '#define FIT_MAX_PAGES\t\t16384'),
-    (r'fit = kmalloc\(size, GFP_KERNEL\);', 'fit = kvmalloc(size, GFP_KERNEL);'),
-    (r'\bkfree\(fit\);', 'kvfree(fit);'),
+    (r'#define\s+FIT_MAX_PAGES\s+1024\b', '#define FIT_MAX_PAGES\t\t16384', 1),
+    (r'fit = kmalloc\(size, GFP_KERNEL\);', 'fit = kvmalloc(size, GFP_KERNEL);', 1),
+    # 新上游补丁带 refcount，kfree(fit) 有三处（probe 失败/释放/退出），
+    # 全部要换成 kvfree；旧上游只有一处。这里按"至少 1 处"处理并全部替换。
+    (r'\bkfree\(fit\);', 'kvfree(fit);', None),
 ]
-for old, new in subs:
+for old, new, want in subs:
     hits = re.findall(old, text)
-    if len(hits) != 1:
-        raise SystemExit('ERROR: fitblk 补丁里 %r 出现 %d 次（期望 1 次，上游改动？）'
-                         % (old, len(hits)))
-    text = re.sub(old, new, text, count=1)
+    if not hits or (want is not None and len(hits) != want):
+        raise SystemExit('ERROR: fitblk 补丁里 %r 出现 %d 次（期望 %s，上游改动？）'
+                         % (old, len(hits), want if want is not None else '>=1'))
+    text = re.sub(old, new, text, count=0 if want is None else 1)
 # kvmalloc 声明在 <linux/slab.h>、kvfree 在 <linux/vmalloc.h>；上游新增的
 # fitblk.c 没有显式包含它们（原来靠 kmalloc 的传递包含），显式补上避免隐性依赖。
 # 注意：插入的是"新建文件"hunk 里的 + 行，必须同步把 hunk 头 @@ -0,0 +1,N @@
@@ -233,43 +245,34 @@ fi
 
 echo "patch-upstream OK: factory_blob 已修，WiFi 固件 7/7 校验通过，fitblk 上限已放开"
 
-# ---------- 4. rtl9617c-xram: R10 面板端口命名 ----------
-# 上游命名 switch 按 2.5G 板写死：2.5G jack=NI port6 -> lan1，GE jack port1..3 ->
-# lan2..lan4，port0 幻影口 -> lan0。R10 是 4×GE，内部 GPHY 在 NI port0..3，且 PCB
-# 反序接线：port0=面板 LAN4、port1=LAN3、port2=LAN2、port3=LAN1
-# （2026-11-14 用户真机逐口插线验证）。套用上游映射的结果：
-#   lan1 缺失、lan0 被当 WAN/幻影口、面板 LAN2/LAN3 名字互换。
-# 修法：机器 compatible 含 youhua,pt1570-r10 时 index = 4 - port，lan1..lan4 与
-# 面板丝印一一对应；其它机型（含天邑 2.5G/4GE）仍走上游 switch，互不影响。
+# ---------- 4. R10 端口命名：新上游由 DTS label 决定 ----------
+# 旧 lyq1996 树的 rtl9617c-xram.c 把 NI port 按 2.5G 板写死，需要运行时
+# index = 4 - port 补丁；新 immortalwrt 的 rtl9617c-ni 驱动直接读取 DTS
+# ethernet-ports/port@N 的 label，所以把反序接线写进我们注入的 R10 DTS 即可。
 XRAM="$WRT/target/linux/rtl9617c/files-6.18/drivers/net/ethernet/realtek/rtl9617c-xram.c"
-[ -f "$XRAM" ] || fail "找不到 $XRAM（上游目录结构变了？）"
-if grep -q 'of_machine_is_compatible("youhua,pt1570-r10")' "$XRAM"; then
-  echo "xram R10 端口命名已修补，跳过"
-else
-python3 - "$XRAM" <<'PY'
+if [ -f "$XRAM" ]; then
+  echo "旧树仍有 $XRAM，检查 R10 命名补丁是否已存在"
+  if ! grep -q 'of_machine_is_compatible("youhua,pt1570-r10")' "$XRAM"; then
+    python3 - "$XRAM" <<'PY'
 import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-text = p.read_text(encoding='utf-8')
+p = pathlib.Path(sys.argv[1]); text = p.read_text(encoding='utf-8')
 anchor = '\tswitch (port) {\n\tcase 0:\n\t\tindex = 0;'
 if text.count(anchor) != 1:
-    raise SystemExit('ERROR: xram.c 端口命名 switch 锚点出现 %d 次（期望 1，上游改动？）'
-                     % text.count(anchor))
-patch = (
-    '\tif (of_machine_is_compatible("youhua,pt1570-r10")) {\n'
-    '\t\t/* R10: the four internal GPHYs sit on NI ports 0..3 and the PCB\n'
-    '\t\t * routes them to the panel in reverse (2026-11-14 user-verified\n'
-    '\t\t * per jack): port 0 = silkscreen LAN4 ... port 3 = LAN1. Name by\n'
-    '\t\t * silkscreen so lan1..lan4 match the case labels. */\n'
-    '\t\tindex = 4 - port;\n'
-    '\t} else\n'
-)
+    raise SystemExit('ERROR: xram.c 端口命名 switch 锚点出现 %d 次（期望 1）' % text.count(anchor))
+patch = ('\tif (of_machine_is_compatible("youhua,pt1570-r10")) {\n'
+         '\t\tindex = 4 - port;\n'
+         '\t} else\n')
 text = text.replace(anchor, patch + anchor, 1)
 p.write_text(text, encoding='utf-8', newline='\n')
-print('patched rtl9617c-xram: R10 silkscreen naming (index = 4 - port)')
+print('patched rtl9617c-xram (legacy tree): index = 4 - port')
 PY
+  fi
+  grep -q 'index = 4 - port;' "$XRAM" || fail 'xram R10 命名映射缺失'
+else
+  echo "新树无 rtl9617c-xram.c，端口命名交给 R10 DTS label"
 fi
-grep -q 'of_machine_is_compatible("youhua,pt1570-r10")' "$XRAM" \
-  || fail 'xram R10 端口命名修补失败'
-grep -q 'index = 4 - port;' "$XRAM" \
-  || fail 'xram R10 命名映射（index = 4 - port）缺失'
-echo "XRAM_R10_NAMING_OK=True (lan1..lan4 = panel LAN1..LAN4)"
+R10_DTS="$WRT/target/linux/rtl9617c/dts/rtl9617c-pt1570-r10.dts"
+grep -q 'label = "lan1"' "$R10_DTS" \
+  && grep -q 'label = "lan4"' "$R10_DTS" \
+  || fail "R10 DTS 缺 lan1/lan4 端口 label（apply-board.sh 未注入？）"
+echo "PORT_NAMING_OK=True (DTS label: NI port0=LAN4 .. port3=LAN1)"

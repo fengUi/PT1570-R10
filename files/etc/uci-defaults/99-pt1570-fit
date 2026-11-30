@@ -61,12 +61,12 @@ case "$(board_name)" in
     ;;
 esac
 
-# ---- LAN 接线（新机型在 02_network 里没有 case，会落到默认分支） ----
-# ✅ 2026-11-09 R10 真机 FDT 实证：`realtek,lan-phys = <&phy0 &phy1 &phy2 &phy3>`
-#    （4×GE 内部 GPHY，MDIO reg 1..4），netdev 为 lan1..lan4；PON 侧有
-#    pon0 / pon-omci / pon-oam0 / pon0.1101，WAN 走 pppoe-wan。
-#    默认分支的 lan1..lan4 + WAN=pon0 与实测一致，不需要额外补写。
-#    新固件真机启动后仍需用 `ip -br link` 复核一次（DTS 已 VERIFIED，外围键值仍需复测）。
+# ---- LAN 接线 ----
+# ✅ 2026-11-09 R10 真机 FDT 实证：4×GE 内部 GPHY（MDIO reg 1..4），
+#    netdev 为 lan1..lan4；PON 侧有 pon0 / pon0.1101，WAN 走 pppoe-wan。
+#    新上游 02_network 本来没有 R10 case，apply-board.sh 已注入
+#    ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "pon0"。
+#    新固件真机启动后仍需用 `ip -br link` 复核一次。
 # H10 分支（DORMANT，暂缓）：设备未上线，无真机数据，不要启用。
 case "$(board_name)" in
   youhua,pt1570-h10)

@@ -7,7 +7,7 @@
 #   rtl_ax_ap: probe with driver rtl_ax_ap failed with error -110
 #   两张卡（8852C / 8192XB）都失败；PE mailbox 等不到 0x50455744 ("PEWD")。
 #
-# 根因：lyq1996 上游（我们云编译锁定的 20b4cf4）里的 PE 引擎实现，正是
+# 根因：旧上游 lyq1996 @ 20b4cf4 里的 PE 引擎实现，正是
 # dreamtekcat/PonWRT-TYFZA1 pt1570 分支在 2026-10-13 实测坏掉并 revert 的
 # 那个方案：
 #   commit 2bee260754 "Load PE code into IRAM and use physical CP3 memory windows"
@@ -17,14 +17,12 @@
 # 参考（可用）版用 0x9fc0 cached 别名、ATU entry0、5 个窗口、单 PE1 引擎。
 # PE 程序跳不到正确地址 -> 不写 PEWD -> 100ms 超时 -> -110 -> probe 失败。
 #
-# 上游是"双 PE core"架构（rx.c 用 core0、tx.c 用 core1，pe-core.c 按
-# core 索引 pe_engines[2]），参考是单 PE1 引擎（pe_probe.h 内联实现，
-# Makefile 不编 pe-core.o），两者接口不兼容，因此必须整套替换，不能只换
-# 一个头文件。上游内核补丁集（patches-6.18/100~213）与配置
-# （CONFIG_RTL_AX_AP=m）与参考分支同源，配套设施齐全。
-#
-# 本步骤必须在 "Build PE firmware"（会用上游 pe/ 现场编译出坏版
-# pe-tx-code.h）之后、"Configure" 之前执行，用参考版头文件覆盖之。
+# 旧上游是"双 PE core"架构，参考是单 PE1 引擎，两者接口不兼容，必须整套替换。
+# 2026-11-30 切到 crysister/rtl9617c-immortalwrt 后，新树默认没有这个驱动：
+#   apply-board.sh 已先注入 901/902 内核 patch、modules.mk、tyfza1 LED 与
+#   compat.c（把旧 NI helper 映射到新的 rtl9617c_ni_fe_setup_tc）。
+# 本脚本只负责把已验证的驱动源码覆盖进 files-6.18/.../rtl_ax_ap，必须在
+# 任何 make 之前执行（workflow 的 diy-part1 步骤满足）。
 set -euo pipefail
 
 ASSETS="${ASSETS:-$GITHUB_WORKSPACE}"

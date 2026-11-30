@@ -1,44 +1,42 @@
 #!/bin/sh
-# PT1570-R10：出厂默认 WAN = pon0.<wan_vlan>（8021q）+ PPPoE，并打开 PON 转发引擎。
+# PT1570-R10：出厂默认 WAN = pon0.<wan_vlan>（8021q）+ PPPoE。
 #
 # 2026-11-11 真机（run15 initramfs + 移动 XGPON 线路）实证：
-#   1) WAN 必须打 VLAN 标签：untagged pon0 连 PADO 都收不到；
-#      pon0.1101 → PADI/PADO/PADR/PADS 全部正常。
-#   2) 仅 VLAN 还不够：上游 90 脚本把 pon.pon.offload 设为 0（FE 关闭）后，
-#      单播上行帧被静默丢弃（netdev 记 TX，PON MAC tx 不增长），
-#      表现就是 PADS 之后 LCP ConfReq 连发无任何回应 → "Modem hangup"。
-#      打开 FE（fe enabled=1 prepared=1）后同一份配置立刻 PAP 认证通过、
-#      IPCP 拿到 100.125.x.x，IPv4/IPv6 全部正常。
-#   3) 因此 FE 不是"可选加速"，而是当前驱动软件路径下单播可用的前提。
+#   WAN 必须打 VLAN 标签：untagged pon0 连 PADO 都收不到；
+#   pon0.1101 → PADI/PADO/PADR/PADS 全部正常，PPPoE 拿到 100.125.x.x。
 #
-# 上游 target/linux/rtl9617c/base-files/etc/uci-defaults/90-tyfza1-pon-wan
-# 照抄原厂 PT1500 的 EPON 布局（wan_vlan 3961 + offload 0），与本机不符，
-# 本脚本在其之后（uf 文件名序 90 -> 95）覆盖为 R10 的实际布局。
+# 2026-11-30 适配 crysister/rtl9617c-immortalwrt：
+#   新 pon 包（rtl9617c-pon-control）的 /etc/config/pon 只有
+#   enabled / mode / llid_count / equipment_id / onu_mac / serial_number /
+#   log_verbose —— **没有 wan_vlan，也没有 offload**。
+#     * VLAN 与 WAN 设备一律在 /etc/config/network 里描述，本脚本负责建；
+#     * FE 数据面由驱动在 PON 链路 up 时自己 enable_datapath()，不再需要
+#       uci 开关（旧版本写死的那条 offload 选项在新栈里是死选项，写了也无用）。
+#   因此这里只做三件事：补 mode（空值时）、建 8021q 设备、把 wan 指到它。
 #
-# 边界：只在相关项仍是上游默认值时动手，用户/其他脚本写过的值一律不碰。
+# 边界：只在相关项仍是默认/陈旧值时动手，用户或其它脚本写过的值一律不碰。
 # 凭据（username/password）保持为空，必须由用户填写。
 #
-# 执行顺序：uci-defaults 按文件名排序，90（上游）-> 95（本脚本）-> 99（本机兜底）。
-# 脚本跑完由 rc 删除，不会重复生效；sysupgrade 保留配置时也不会再跑。
+# 执行顺序：uci-defaults 按文件名排序，本脚本排在厂商脚本之后；99-pt1570-fit
+# 再兜一次 FIT 相关项。脚本跑完由 rc 删除，sysupgrade 保留配置时不会重跑。
 
 [ "$(board_name)" = "youhua,pt1570-r10" ] || exit 0
 
-changed=0
-
-# ---- 1. 上网 VLAN：上游默认 3961（EPON）-> R10 实测 1101 ----
-wan_vlan=$(uci -q get pon.pon.wan_vlan)
-case "$wan_vlan" in
-  ''|3961)
-    wan_vlan=1101
-    uci -q set pon.pon.wan_vlan="$wan_vlan"
-    uci -q set pon.pon.mode='xgpon'
-    changed=1
-    ;;
-esac
-
+# R10 实测：XG-PON 线路，VLAN 1101。
+wan_vlan=1101
 vlan_dev="pon0.$wan_vlan"
 
-# ---- 2. 8021q 设备（mtu 1500：PPPoE 底层口必须 ≥1500） ----
+changed=0
+
+# ---- 1. PON 模式：仅在未设置时补 xgpon ----
+# 新包 mode 取值 gpon|xgpon|xgspon|epon|epon-d10g|epon-bi10g；
+# 留空时 init 脚本会退回设备端 serdes 的默认值，R10 上不可靠，故显式写。
+if [ -z "$(uci -q get pon.pon.mode)" ]; then
+  uci -q set pon.pon.mode='xgpon'
+  changed=1
+fi
+
+# ---- 2. 8021q 设备（mtu 1500：PPPoE 底层口必须 >=1500） ----
 found=0
 index=0
 while uci -q get "network.@device[$index]" >/dev/null; do
@@ -79,11 +77,7 @@ case "$wan_dev" in
     ;;
 esac
 
-# ---- 4. PON 转发引擎：单播上行必需 ----
-if [ "$(uci -q get pon.pon.offload)" != "1" ]; then
-  uci -q set pon.pon.offload='1'
-  changed=1
-fi
+# ---- 4. 软件流表卸载（可选加速；硬件 FE 由 PON 驱动自管） ----
 if [ "$(uci -q get firewall.@defaults[0].flow_offloading)" != "1" ]; then
   uci -q set firewall.@defaults[0].flow_offloading='1'
   changed=1
@@ -97,7 +91,7 @@ if [ "$changed" = "1" ]; then
   uci -q commit network
   uci -q commit pon
   uci -q commit firewall
-  logger -t pt1570-wan "default WAN -> $vlan_dev (pppoe), PON FE on"
+  logger -t pt1570-wan "default WAN -> $vlan_dev (pppoe), PON FE managed by driver"
 fi
 
 exit 0
