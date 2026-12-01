@@ -236,7 +236,8 @@ KPATCH="$WRT/target/linux/rtl9617c/patches-6.18"
 WF="$WRT/target/linux/rtl9617c/files-6.18"
 mkdir -p "$KPATCH" "$WF/include/linux" "$WF/drivers/leds" \
          "$WF/drivers/net/wireless/realtek"
-for p in 901-pt1570-native-radio.patch 902-pt1570-native-leds.patch; do
+for p in 901-pt1570-native-radio.patch 902-pt1570-native-leds.patch \
+         903-mac80211-rx-shortcut-state.patch; do
   cp -v "$ASSETS/board/kernel/$p" "$KPATCH/$p"
 done
 cp -v "$ASSETS/board/kernel/leds-tyfza1.c" "$WF/drivers/leds/leds-tyfza1.c"
@@ -345,9 +346,14 @@ for sym in CONFIG_CFG80211_DEBUGFS CONFIG_CFG80211_DEVELOPER_WARNINGS \
     || fail "config-6.18 缺 '# $sym is not set'（syncconfig 会 (NEW) 卡住）"
 done
 test -f "$KPATCH/901-pt1570-native-radio.patch" \
+  && test -f "$KPATCH/902-pt1570-native-leds.patch" \
+  && test -f "$KPATCH/903-mac80211-rx-shortcut-state.patch" \
+  && grep -q 'ieee80211_rx_shortcut_snapshot' "$KPATCH/903-mac80211-rx-shortcut-state.patch" \
+  && grep -q 'ieee80211_rx_shortcut_sync' "$KPATCH/903-mac80211-rx-shortcut-state.patch" \
+  && grep -q 'ieee80211_rx_shortcut_account' "$KPATCH/903-mac80211-rx-shortcut-state.patch" \
   && test -f "$WF/drivers/leds/leds-tyfza1.c" \
   && test -f "$WF/drivers/net/wireless/realtek/rtl_ax_ap/compat.c" \
-  || fail "内核适配层注入不完整"
+  || fail "内核适配层注入不完整（901/902/903 patch 或 rtl_ax_ap 资产缺失）"
 
 # ---- 6/6. DTS 基线校验（新上游是 rtk-taurus.dtsi，不再是 tyfza1.dtsi）----
 grep -q 'arm,cortex-a55' "$DTS_DIR/rtk-taurus.dtsi" \

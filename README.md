@@ -302,7 +302,7 @@ SSH / LuCI 都仍可用。唯一需要真机确认的是：驱动起来后 `iw d
 │   ├── dts/rtl9617c-tyfza1-4ge.dts  # 上游缺失的 4GE 板型（未真机验证）
 │   ├── devices/pt1570-r10.mk.inc    # image/Makefile 的 Device 定义片段
 │   ├── devices/tyfza1-4ge.mk.inc    # 4GE 的 Device 定义片段
-│   ├── kernel/                      # 新上游缺失的内核适配层：901/902 patch、tyfza1 LED、
+│   ├── kernel/                      # 新上游缺失的内核适配层：901/902/903 patch、tyfza1 LED、
 │   │                                # rtl9617c-wifi.h、tyfza1-led.h、modules.mk
 │   └── wifi/rtl_ax_ap/              # 已真机验证的驱动全套（PE IRAM revert）+ compat.c
 ├── scripts/
@@ -475,7 +475,7 @@ Actions 日志里 `Restore toolchain & host tools cache` 是否显示 `Cache res
 |---|---|
 | 没有 `rtl9617c-tyfza1.dtsi` / `rtl9617c-tyfza1-4ge.dts` | R10 与 4GE 的板级 DTS 全量放进 `board/dts/`，基于 `rtk-taurus.dtsi` 重写，自带 `chosen.rootdisk` / fit 卷 / `root=/dev/fit0` |
 | 没有 `rtl9617c-xram.c`（端口命名靠 DTS label） | 不再打 `index = 4 - port` 运行时补丁，R10 DTS 直接写 `port@0=lan4 … port@3=lan1` |
-| 没有 `rtl_ax_ap` 驱动（默认 rtw89） | 注入 901/902 内核 patch + `modules.mk` + `leds-tyfza1.c` + 两个 linux 头；`compat.c` 把旧 NI 接口映射到新的 `rtl9617c_ni_fe_setup_tc`，peer_route/id 返回 `-EOPNOTSUPP`（**WiFi FE 卸载不可用，但 AP 不受阻**） |
+| 没有 `rtl_ax_ap` 驱动（默认 rtw89） | 注入 901/902/903 内核 patch + `modules.mk` + `leds-tyfza1.c` + 两个 linux 头；903 把旧上游 mac80211 的 `ieee80211_rx_shortcut_{snapshot,sync,account}` 导出补回（`rtl_ax_ap/rx.c` 依赖）；`compat.c` 把旧 NI 接口映射到新的 `rtl9617c_ni_fe_setup_tc`，peer_route/id 返回 `-EOPNOTSUPP`（**WiFi FE 卸载不可用，但 AP 不受阻**） |
 | `tyfza1-pon-control` → `rtl9617c-pon-control` | config / DEVICE_PACKAGES / 断言全部改名；PON 包需要 Rust cargo，CI 自动补 `aarch64-unknown-linux-musl` target |
 | 新 pon 的 `/etc/config/pon` 没有 `wan_vlan` / `offload` | `95-pt1570-wan-default` 改写：只补 `mode`（空值时 `xgpon`）+ 建 `pon0.1101` + 把 `wan` 指到它；FE 由驱动 `enable_datapath()` 自管，不再写死选项 |
 | 新 `luci-theme-argon` 依赖 `+wget-any` | config 显式加 `CONFIG_PACKAGE_wget-ssl=y`（PROVIDES wget-any），避免 defconfig 因依赖不可满足丢主题 |

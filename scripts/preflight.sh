@@ -28,6 +28,7 @@ for f in diy-part1.sh diy-part2.sh \
          board/dts/rtl9617c-tyfza1-4ge.dts board/devices/tyfza1-4ge.mk.inc \
          board/kernel/901-pt1570-native-radio.patch \
          board/kernel/902-pt1570-native-leds.patch \
+         board/kernel/903-mac80211-rx-shortcut-state.patch \
          board/kernel/leds-tyfza1.c board/kernel/tyfza1-led.h \
          board/kernel/rtl9617c-wifi.h board/kernel/modules.mk \
          board/wifi/rtl_ax_ap/compat.c \
@@ -412,10 +413,19 @@ if [ -d "$DRV" ]; then
     || bad "Kconfig 仍依赖旧 ARCH_RTL9617C / RTL9617C_XRAM_ETH"
   for f in board/kernel/901-pt1570-native-radio.patch \
            board/kernel/902-pt1570-native-leds.patch \
+           board/kernel/903-mac80211-rx-shortcut-state.patch \
            board/kernel/leds-tyfza1.c board/kernel/tyfza1-led.h \
            board/kernel/rtl9617c-wifi.h board/kernel/modules.mk; do
     [ -f "$f" ] && ok "$f" || bad "缺 $f"
   done
+  # rtl_ax_ap/rx.c 调用这三个 mac80211 内部 helper；新上游没有导出，
+  # 必须由 903 patch 补回，否则编译期 implicit declaration 直接失败。
+  P903=board/kernel/903-mac80211-rx-shortcut-state.patch
+  grep -q 'EXPORT_SYMBOL_GPL(ieee80211_rx_shortcut_snapshot)' "$P903" \
+    && grep -q 'EXPORT_SYMBOL_GPL(ieee80211_rx_shortcut_sync)' "$P903" \
+    && grep -q 'EXPORT_SYMBOL_GPL(ieee80211_rx_shortcut_account)' "$P903" \
+    && ok "903 patch 提供三个 rx_shortcut helper 导出" \
+    || bad "903 patch 缺 rx_shortcut helper 导出（rtl_ax_ap/rx.c 会编译失败）"
 else
   bad "缺 $DRV（overlay 无从谈起）"
 fi
