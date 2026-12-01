@@ -248,6 +248,17 @@ cp -a "$ASSETS/board/wifi/rtl_ax_ap/." \
 rm -f "$WF/drivers/net/wireless/realtek/rtl_ax_ap/pe-core.c"
 
 # 新 target config-6.18 没有 WiFi / 自定义 LED 符号，显式落进来（幂等）。
+# 注意：CONFIG_CFG80211=m / CONFIG_MAC80211=m 会把 net/wireless/Kconfig 与
+# net/mac80211/Kconfig 的整棵子菜单"点亮"。新上游 config-6.18 只留了这两个
+# 主符号，子符号一个都没写；generic/config-6.18 里也只覆盖了 CFG80211_WEXT
+# 等少数几个。内核构建时 syncconfig 遇到没有值的可见符号会打印 (NEW) 并
+# 等待输入，CI 的 stdin 是 /dev/null，于是 --syncconfig 直接 Error 1，
+# 顶层报 include/config/auto.conf.cmd: No such file or directory。
+#
+# 修复参照旧上游 lyq1996/rtl9617c-openwrt@20b4cf4 的 config-6.18：把当时
+# 已验证过的 CFG80211/MAC80211 子符号全部显式写回。n 值必须写成
+# "# CONFIG_X is not set"（kconfig 的 sym_has_value 只认这两种行），
+# 不能写成 CONFIG_X=n。
 python3 - "$KCONFIG" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1]); text = p.read_text(encoding='utf-8')
@@ -259,18 +270,39 @@ need = {
     'CONFIG_WLAN_VENDOR_REALTEK': 'y',
     'CONFIG_LEDS_TYFZA1': 'y',
     'CONFIG_RTL_AX_AP': 'm',
+    # 旧上游已验证的 CFG80211 子符号（缺一个就会在 syncconfig 里冒 (NEW)）。
+    'CONFIG_CFG80211_CRDA_SUPPORT': 'y',
+    'CONFIG_CFG80211_DEBUGFS': 'n',
+    'CONFIG_CFG80211_DEFAULT_PS': 'y',
+    'CONFIG_CFG80211_DEVELOPER_WARNINGS': 'n',
+    'CONFIG_CFG80211_REQUIRE_SIGNED_REGDB': 'y',
+    'CONFIG_CFG80211_USE_KERNEL_REGDB_KEYS': 'y',
+    'CONFIG_CFG80211_WEXT': 'n',
+    # 旧上游已验证的 MAC80211 子符号。
+    'CONFIG_MAC80211_DEBUG_MENU': 'n',
+    'CONFIG_MAC80211_HAS_RC': 'y',
+    'CONFIG_MAC80211_HWSIM': 'n',
+    'CONFIG_MAC80211_LEDS': 'y',
+    'CONFIG_MAC80211_MESH': 'n',
+    'CONFIG_MAC80211_RC_DEFAULT': '"minstrel_ht"',
+    'CONFIG_MAC80211_RC_DEFAULT_MINSTREL': 'y',
+    'CONFIG_MAC80211_RC_MINSTREL': 'y',
+    'CONFIG_NL80211_TESTMODE': 'n',
 }
-changed = False
+changed = []
 for sym, val in need.items():
-    line = '%s=%s' % (sym, val)
-    if re.search(r'^%s=' % re.escape(sym), text, re.M):
-        text = re.sub(r'^%s=.*$' % re.escape(sym), line, text, flags=re.M)
+    line = ('# %s is not set' % sym) if val == 'n' else ('%s=%s' % (sym, val))
+    pat = re.compile(r'^(?:#\s*)?%s(?:\s+is not set|=.*)?$' % re.escape(sym), re.M)
+    if pat.search(text):
+        text, n = pat.subn(line, text, count=1)
+        if n:
+            changed.append(sym)
     else:
         text = text.rstrip('\n') + '\n' + line + '\n'
-    changed = True
+        changed.append(sym)
 if changed:
     p.write_text(text, encoding='utf-8')
-    print('config-6.18: CFG80211/MAC80211/LEDS_TYFZA1/RTL_AX_AP asserted')
+    print('config-6.18: asserted %d symbols (CFG80211/MAC80211 sub-options included)' % len(changed))
 PY
 
 # ---- 5/6. 结果校验 ----
@@ -289,6 +321,20 @@ grep -q 'youhua,pt1570-r10)' "$LEDS" && grep -q 'youhua,pt1570-r10)' "$NETWORK" 
   || fail "board.d 的 R10 case 未注入"
 grep -q '^CONFIG_RTL_AX_AP=m$' "$KCONFIG" \
   || fail "config-6.18 缺 CONFIG_RTL_AX_AP=m"
+# 这组子符号必须全部显式存在，否则 syncconfig 会把它们当 (NEW) 提问，
+# CI 的 stdin 是 /dev/null 时 --syncconfig 直接 Error 1。
+for sym in CONFIG_CFG80211_CRDA_SUPPORT CONFIG_CFG80211_DEFAULT_PS \
+           CONFIG_CFG80211_REQUIRE_SIGNED_REGDB CONFIG_CFG80211_USE_KERNEL_REGDB_KEYS \
+           CONFIG_MAC80211_HAS_RC CONFIG_MAC80211_LEDS \
+           CONFIG_MAC80211_RC_DEFAULT_MINSTREL CONFIG_MAC80211_RC_MINSTREL; do
+  grep -q "^$sym=" "$KCONFIG" || fail "config-6.18 缺 $sym=..."
+done
+for sym in CONFIG_CFG80211_DEBUGFS CONFIG_CFG80211_DEVELOPER_WARNINGS \
+           CONFIG_CFG80211_WEXT CONFIG_MAC80211_DEBUG_MENU \
+           CONFIG_MAC80211_HWSIM CONFIG_MAC80211_MESH CONFIG_NL80211_TESTMODE; do
+  grep -q "^# $sym is not set$" "$KCONFIG" \
+    || fail "config-6.18 缺 '# $sym is not set'（syncconfig 会 (NEW) 卡住）"
+done
 test -f "$KPATCH/901-pt1570-native-radio.patch" \
   && test -f "$WF/drivers/leds/leds-tyfza1.c" \
   && test -f "$WF/drivers/net/wireless/realtek/rtl_ax_ap/compat.c" \

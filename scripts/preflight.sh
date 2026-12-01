@@ -520,6 +520,23 @@ if [ -n "${WRT:-}" ] && [ -d "$WRT/target/linux/rtl9617c" ]; then
     || bad "RAMFS_COPY_BIN 缺 fitblk"
   grep -q '^CONFIG_RTL_AX_AP=m$' "$WRT/target/linux/rtl9617c/config-6.18" \
     && ok "WRT 已注入 CONFIG_RTL_AX_AP=m" || bad "WRT 缺 CONFIG_RTL_AX_AP=m"
+  # 2026-12-01：新上游 config-6.18 只留 CFG80211/MAC80211 主符号，子符号
+  # 全缺。syncconfig 看到 (NEW) 会在 CI 的 /dev/null stdin 下 Error 1。
+  _kc="$WRT/target/linux/rtl9617c/config-6.18"
+  _miss=0
+  for _s in CONFIG_CFG80211_CRDA_SUPPORT CONFIG_CFG80211_DEFAULT_PS \
+            CONFIG_CFG80211_REQUIRE_SIGNED_REGDB CONFIG_CFG80211_USE_KERNEL_REGDB_KEYS \
+            CONFIG_MAC80211_HAS_RC CONFIG_MAC80211_LEDS \
+            CONFIG_MAC80211_RC_DEFAULT_MINSTREL CONFIG_MAC80211_RC_MINSTREL; do
+    grep -q "^$_s=" "$_kc" || { bad "WRT config-6.18 缺 $_s（syncconfig (NEW) 会挂）"; _miss=1; }
+  done
+  for _s in CONFIG_CFG80211_DEBUGFS CONFIG_CFG80211_DEVELOPER_WARNINGS \
+            CONFIG_CFG80211_WEXT CONFIG_MAC80211_DEBUG_MENU \
+            CONFIG_MAC80211_HWSIM CONFIG_MAC80211_MESH CONFIG_NL80211_TESTMODE; do
+    grep -q "^# $_s is not set$" "$_kc" \
+      || { bad "WRT config-6.18 缺 '# $_s is not set'（syncconfig (NEW) 会挂）"; _miss=1; }
+  done
+  [ "$_miss" -eq 0 ] && ok "WRT config-6.18 所有 CFG80211/MAC80211 子符号已显式落位"
   grep -q '^CONFIG_UIMAGE_FIT_BLK=y$' "$WRT/target/linux/rtl9617c/config-6.18" \
     && ok "UIMAGE_FIT_BLK=y" || bad "缺 UIMAGE_FIT_BLK（root=/dev/fit0 挂不上）"
   grep -q '^CONFIG_MTD_ROOTFS_ROOT_DEV=y$' "$WRT/target/linux/generic/config-6.18" \
