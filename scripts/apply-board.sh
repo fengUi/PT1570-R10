@@ -64,16 +64,30 @@ while IFS='|' read -r PROFILE DTS BOARD_NAME INC_NAME; do
 
   if ! grep -q "define Device/${PROFILE}" "$IMG_MK"; then
     python3 - "$IMG_MK" "$INC" "$PROFILE" <<'PY'
-import sys, pathlib
+import sys, pathlib, re
 mk, inc, profile = (pathlib.Path(p) for p in sys.argv[1:4])
 text = mk.read_text(encoding='utf-8')
 marker = '$(eval $(call BuildImage))'
-if marker not in text:
+
+# 清理历史上被本脚本写坏的半截 BuildImage 行：早期版本用 str.replace 在
+# marker 第一次出现处插入，而注入注释里也含这个字面量，第二次插入会把注释
+# 劈成 `$(eval $(call BuildImage)) 之前。` —— 这是**活跃**的 make 语句，
+# 会在后面的 Device 定义之前就生成 target 元数据，机型因此消失。
+text, n_bad = re.subn(r'^\$\(eval \$\(call BuildImage\)\)\s+\S.*$', '', text,
+                      flags=re.M)
+
+# 只认独占一行的真 marker，并从后往前找最后一个（避开注释/残留文本）。
+lines = text.splitlines(keepends=True)
+idx = next((i for i in range(len(lines) - 1, -1, -1)
+            if lines[i].strip() == marker), None)
+if idx is None:
     raise SystemExit('ERROR: BuildImage marker not found in image/Makefile')
-text = text.replace(marker,
-    inc.read_text(encoding='utf-8').rstrip() + '\n\n' + marker, 1)
-mk.write_text(text, encoding='utf-8')
-print('injected Device/%s before BuildImage' % profile)
+block = inc.read_text(encoding='utf-8').rstrip() + '\n\n'
+lines[idx:idx] = [block]
+with open(mk, 'w', encoding='utf-8', newline='\n') as f:
+    f.write(''.join(lines))
+print('injected Device/%s before last BuildImage%s' %
+      (profile, (' (removed %d broken line)' % n_bad) if n_bad else ''))
 PY
   else
     echo "Device/${PROFILE} already present, skip"
@@ -99,6 +113,27 @@ PY
     echo "platform.sh already lists $BOARD_NAME, skip"
   fi
 done <<< "$BOARDS"
+
+# ---- 1b/6. 注入结果自检：metadata 能否看到机型全靠这里的顺序 ----
+python3 - "$IMG_MK" <<'PY'
+import sys, pathlib
+lines = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8').splitlines()
+marker = '$(eval $(call BuildImage))'
+active = [i for i, l in enumerate(lines) if l.strip() == marker]
+if len(active) != 1:
+    raise SystemExit('ERROR: image/Makefile 有 %d 条活跃 BuildImage（应为 1）'
+                     % len(active))
+pos = active[0]
+for name in ('youhua_pt1570_r10', 'tianyi_tyfza1_4ge'):
+    d = next((i for i, l in enumerate(lines)
+              if l.strip() == 'define Device/' + name), None)
+    t = next((i for i, l in enumerate(lines)
+              if l.strip() == 'TARGET_DEVICES += ' + name), None)
+    if d is None or t is None or d >= pos or t >= pos:
+        raise SystemExit('ERROR: Device/%s 未排在唯一 BuildImage 之前，'
+                         'target 元数据会缺这个机型' % name)
+print('image/Makefile 自检通过：两个 Device 都在唯一 BuildImage 之前')
+PY
 
 # ---- 2/6. sysupgrade 升级流程：新上游已是 fit_do_upgrade ----
 if grep -q 'fit_do_upgrade "$1"' "$PLATFORM"; then

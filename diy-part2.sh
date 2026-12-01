@@ -26,9 +26,13 @@ dev_diag() {
     echo "-- .config 里的 DEVICE_* 行（含未选中的） --"
     grep -nE 'CONFIG_TARGET_[A-Za-z0-9_]+_DEVICE_' .config 2>/dev/null | head -20 || true
     echo "-- tmp/.config-target.in 里 rtl9617c 的定义 --"
-    grep -nE 'TARGET_rtl9617c' tmp/.config-target.in 2>/dev/null | head -20 || true
-    echo "-- tmp/.targetinfo 里 rtl9617c 的 profile --"
-    grep -nE '^(Target: rtl9617c|Target-Profile: DEVICE_)' tmp/.targetinfo 2>/dev/null | head -20 || true
+    grep -nE 'TARGET_rtl9617c' tmp/.config-target.in 2>/dev/null | head -30 || true
+    echo "-- tmp/.targetinfo 里 rtl9617c 的 profile（只看本 target 块）--"
+    awk '/^Target: /{show = ($2 ~ /^rtl9617c/)} show' tmp/.targetinfo 2>/dev/null \
+      | grep -E '^Target:|^Target-Profile:' | head -30 || true
+    echo "-- image/Makefile 的 Device / BuildImage 顺序 --"
+    grep -nE '^define Device/|^TARGET_DEVICES \+=|^\$\(eval \$\(call BuildImage\)\)' \
+      target/linux/rtl9617c/image/Makefile 2>/dev/null | tail -20 || true
     echo "----------------------------------"
   } >&2
 }

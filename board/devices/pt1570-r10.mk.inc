@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# 插入到 target/linux/rtl9617c/image/Makefile 的 $(eval $(call BuildImage)) 之前。
+# 由 apply-board.sh 插入到 image/Makefile 的最后一条 BuildImage 调用之前。
+# ⚠️ 注释里不要写 BuildImage 调用的字面量：注入脚本曾因此把注释劈开，
+#    生成一条提前执行的 BuildImage，导致本机型不进 target 元数据
+#    （2026-12-01 实测）。
 # 产物规则沿用 crysister/rtl9617c-immortalwrt 的 FIT + external-static-with-rootfs。
 # 2026-11-30 适配：pon 包改名为 rtl9617c-pon-control / luci-app-rtl9617c-pon；
 # WiFi 由注入的 kmod-rtl-ax-ap 提供（新上游默认走 rtw89）。

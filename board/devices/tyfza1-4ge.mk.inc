@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# 插入到 target/linux/rtl9617c/image/Makefile 的 $(eval $(call BuildImage)) 之前。
+# 由 apply-board.sh 插入到 image/Makefile 的最后一条 BuildImage 调用之前。
+# ⚠️ 注释里不要写 BuildImage 调用的字面量：注入脚本曾因此把注释劈开，
+#    生成一条提前执行的 BuildImage，导致机型不进 target 元数据（2026-12-01 实测）。
 # UNVERIFIED：crysister/rtl9617c-immortalwrt 没有 4GE 板型，这里按 FIT 规则补一个。
 # 包集合与 R10 相同（同一套 rtl9617c-pon-control / rtl_ax_ap 栈），仅 profile/DTS 不同。
 

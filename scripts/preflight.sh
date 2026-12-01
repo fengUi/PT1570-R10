@@ -122,6 +122,20 @@ grep -q 'PROFILE="$(printf' diy-part2.sh \
   && ok "diy-part2 机型选择逻辑在位（含空白归一化 + 失败诊断）" \
   || bad "diy-part2 缺机型选择逻辑"
 
+# 2026-12-01 三次失败：Device 片段注释里写了 BuildImage 调用的字面量，
+# 第二次注入把注释劈开 -> 多出一条提前执行的 BuildImage -> R10 不进元数据。
+! grep -qF '$(eval $(call BuildImage))' board/devices/*.mk.inc \
+  && grep -q '唯一 BuildImage' scripts/apply-board.sh \
+  && ok "Device 片段无 marker 字面量，apply-board 有顺序自检" \
+  || bad "Device 片段含 BuildImage 字面量或缺注入自检"
+if [ -n "${WRT:-}" ] && [ -f "$WRT/target/linux/rtl9617c/image/Makefile" ]; then
+  n_bi=$(grep -cE '^\$\(eval \$\(call BuildImage\)\)' \
+    "$WRT/target/linux/rtl9617c/image/Makefile" 2>/dev/null || true)
+  [ "$n_bi" = "1" ] \
+    && ok "注入后 image/Makefile 只有 1 条活跃 BuildImage" \
+    || bad "注入后 image/Makefile 有 $n_bi 条活跃 BuildImage（应为 1）"
+fi
+
 # feeds 去环（2026-12-01 二次失败后修正）：必须**就地修补** Config.in，
 # 不能删——删了会在 tmp/.config-package.in 留下 source 行导致 glob failed。
 grep -q 'feeds/video' diy-part1.sh \
