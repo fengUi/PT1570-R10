@@ -122,12 +122,15 @@ grep -q 'PROFILE="$(printf' diy-part2.sh \
   && ok "diy-part2 机型选择逻辑在位（含空白归一化 + 失败诊断）" \
   || bad "diy-part2 缺机型选择逻辑"
 
-# feeds 裁剪（2026-11-30 首跑失败后加）：video feed 的 qt5base choice 与
-# packages feed 的 fwknop/FWKNOPD_GPG 会造成 kconfig 递归依赖，defconfig 刷屏
+# feeds 去环（2026-12-01 二次失败后修正）：必须**就地修补** Config.in，
+# 不能删——删了会在 tmp/.config-package.in 留下 source 行导致 glob failed。
 grep -q 'feeds/video' diy-part1.sh \
   && grep -q 'net/fwknop/Config.in' diy-part1.sh \
-  && ok "diy-part1 剪掉 video feed / fwknop Config.in（消 kconfig 递归依赖）" \
-  || bad "diy-part1 缺 feeds 裁剪（defconfig 会报 recursive dependency）"
+  && grep -q 'glob failed' diy-part1.sh \
+  && ! grep -q 'rm -f "$WRT/feeds/packages/net/fwknop/Config.in"' diy-part1.sh \
+  && grep -q 'glob failed' diy-part2.sh \
+  && ok "feeds Config.in 就地去环 + defconfig 前清理失效 source（不删文件）" \
+  || bad "feeds 去环写法不对（删 Config.in 会造成 glob failed）"
 
 # 主题与新增服务（2026-11-18）：Fluent 走拉库编译（diy-part2 [1d]），argon 并存
 grep -q '^CONFIG_PACKAGE_luci-theme-fluent=y$' "$CFG" \

@@ -255,6 +255,28 @@ echo "---- [5/7] 两次 defconfig（最慢的一步） ----"
 # uboot-envtools 的 host fw_printenv 在此 target 会挂，必须保持关闭
 sed -i 's|^CONFIG_PACKAGE_uboot-envtools=y|# CONFIG_PACKAGE_uboot-envtools is not set|' .config
 
+# 兜底：删掉 tmp/*.in 里指向已不存在文件的 source 行。kconfig 遇到这种行会
+# "glob failed: No files found ..." 直接让 defconfig 退出 2（2026-12-01 实测）。
+python3 - <<'PY'
+import pathlib, re
+for name in ('tmp/.config-package.in', 'tmp/.config-target.in', 'tmp/.config-feeds.in'):
+    p = pathlib.Path(name)
+    if not p.exists():
+        continue
+    out, removed = [], []
+    for line in p.read_text(encoding='utf-8', errors='replace').splitlines(keepends=True):
+        m = re.match(r'^\s*source\s+"([^"]+)"\s*$', line)
+        if m and not pathlib.Path(m.group(1)).exists():
+            removed.append(m.group(1))
+            continue
+        out.append(line)
+    if removed:
+        with open(p, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(''.join(out))
+        print('  kconfig 清理 %s: %d 条失效 source（%s）'
+              % (name, len(removed), ', '.join(removed[:3])))
+PY
+
 make defconfig
 # 机型符号必须真的存在于 target 元数据里。不存在时 defconfig 不报错，只会把
 # .config 里那行 DEVICE_xxx=y 静默丢掉，最后表现成"启用了 0 个机型"。
