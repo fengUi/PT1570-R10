@@ -337,9 +337,13 @@ jobs:
           # 4 核 runner 上 -j4 经常在链接阶段空等，-j6 更贴合 16GB/4vCPU（实测约快 10%）
           JOBS=$(( $(nproc) + 2 ))
           echo "make -j$JOBS (nproc=$(nproc))"
-          if make -j"$JOBS" 2>&1 | tee -a "$LOG"; then
+          # kconfig 的 syncconfig 遇到没有值的可见符号会打印 (NEW) 并读 stdin；
+          # CI 的 stdin 是 /dev/null，fgets 拿到 EOF 后 --syncconfig 退 1，顶层
+          # 报 include/config/auto.conf.cmd 缺失。喂空行让它按默认值回答，
+          # 兜住 config-6.18 未覆盖到的新增符号（关键符号仍由 preflight 断言）。
+          if make -j"$JOBS" < <(yes '') 2>&1 | tee -a "$LOG"; then
             echo "PARALLEL_BUILD_OK=True"
-          elif make -j1 V=s 2>&1 | tee -a "$LOG"; then
+          elif make -j1 V=s < <(yes '') 2>&1 | tee -a "$LOG"; then
             echo "SERIAL_BUILD_OK=True"
           else
             echo "::group::BUILD FAILED - last 120 lines"

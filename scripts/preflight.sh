@@ -532,7 +532,8 @@ if [ -n "${WRT:-}" ] && [ -d "$WRT/target/linux/rtl9617c" ]; then
   done
   for _s in CONFIG_CFG80211_DEBUGFS CONFIG_CFG80211_DEVELOPER_WARNINGS \
             CONFIG_CFG80211_WEXT CONFIG_MAC80211_DEBUG_MENU \
-            CONFIG_MAC80211_HWSIM CONFIG_MAC80211_MESH CONFIG_NL80211_TESTMODE; do
+            CONFIG_MAC80211_HWSIM CONFIG_MAC80211_MESH CONFIG_NL80211_TESTMODE \
+            CONFIG_RTL8XXXU CONFIG_RTW88 CONFIG_RTW89 CONFIG_VIRT_WIFI; do
     grep -q "^# $_s is not set$" "$_kc" \
       || { bad "WRT config-6.18 缺 '# $_s is not set'（syncconfig (NEW) 会挂）"; _miss=1; }
   done

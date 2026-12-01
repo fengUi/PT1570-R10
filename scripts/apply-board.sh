@@ -288,6 +288,14 @@ need = {
     'CONFIG_MAC80211_RC_DEFAULT_MINSTREL': 'y',
     'CONFIG_MAC80211_RC_MINSTREL': 'y',
     'CONFIG_NL80211_TESTMODE': 'n',
+    # WLAN_VENDOR_REALTEK=y 点亮 drivers/net/wireless/realtek/Kconfig：
+    # 下面四个在旧上游已验证配置里都显式写死，新上游全丢了。
+    # RTL8XXXU / RTW88 / RTW89 是 visibly tristate/menuconfig，
+    # VIRT_WIFI depends on CFG80211，也跟着这次 CFG80211=m 一起变成 NEW。
+    'CONFIG_RTL8XXXU': 'n',
+    'CONFIG_RTW88': 'n',
+    'CONFIG_RTW89': 'n',
+    'CONFIG_VIRT_WIFI': 'n',
 }
 changed = []
 for sym, val in need.items():
@@ -331,7 +339,8 @@ for sym in CONFIG_CFG80211_CRDA_SUPPORT CONFIG_CFG80211_DEFAULT_PS \
 done
 for sym in CONFIG_CFG80211_DEBUGFS CONFIG_CFG80211_DEVELOPER_WARNINGS \
            CONFIG_CFG80211_WEXT CONFIG_MAC80211_DEBUG_MENU \
-           CONFIG_MAC80211_HWSIM CONFIG_MAC80211_MESH CONFIG_NL80211_TESTMODE; do
+           CONFIG_MAC80211_HWSIM CONFIG_MAC80211_MESH CONFIG_NL80211_TESTMODE \
+           CONFIG_RTL8XXXU CONFIG_RTW88 CONFIG_RTW89 CONFIG_VIRT_WIFI; do
   grep -q "^# $sym is not set$" "$KCONFIG" \
     || fail "config-6.18 缺 '# $sym is not set'（syncconfig 会 (NEW) 卡住）"
 done
