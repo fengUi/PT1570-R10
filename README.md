@@ -12,9 +12,9 @@
 |---|---|
 | SoC | Realtek RTL9617C，4×ARM Cortex-A55，target `rtl9617c/generic`（包架构 `aarch64_cortex-a53`，跟新上游 `CPU_TYPE`） |
 | 有线 | 4×GE（内部 GPHY 4 颗），面板标 LAN1–LAN4 |
-| 上行 | PON（`rtl9617c-pon-control`，默认 VLAN `1101` + PPPoE；旧名 `tyfza1-pon-control` 在新上游不存在） |
-| 5G | RTL8852CE（PCIe0 → `phy0`），协议/信道由驱动能力推导（HE80 / auto），见 §6 |
-| 2.4G | RTL8192XBE（PCIe1 → `phy1`），协议/信道由驱动能力推导（HE20 / auto），见 §6 |
+| 上行 | PON（`rtl9617c-pon-control`，默认 VLAN `1101` + PPPoE |
+| 5G | RTL8852CE（PCIe0 → `phy0`），协议/信道由驱动能力推导（HE80 / auto） |
+| 2.4G | RTL8192XBE（PCIe1 → `phy1`），协议/信道由驱动能力推导（HE20 / auto） |
 | 存储 | SPI NAND + UBI 5 分区；rootfs 以 FIT 子镜像形式挂在 `/dev/fit0` |
 | 按键 | reset(gpio8)、rfkill(gpio99)、lights-toggle(gpio103) |
 | 灯 | 12 颗（internet / los / pon / phone / usb0 / usb1 / power / wps / lan0–3） |
