@@ -311,14 +311,21 @@ fi
 # ---------------------------------------------------------------
 sec "5d. 编译加速（缓存 / ccache / 并发）"
 if [ -n "$WF" ] && [ -f "$WF" ]; then
-  grep -q 'pt1570-tc-\${{ env.SOURCE_HASH }}' "$WF" \
-    && ok "工具链缓存按源码 hash 分 key" \
-    || bad "缺工具链缓存（每次都要重编 10 分钟）"
+  grep -q 'pt1570-tc-\${{ steps.resolve.outputs.tc }}' "$WF" \
+    && ok "工具链缓存按工具链指纹分 key（与 SOURCE_HASH 解耦）" \
+    || bad "工具链缓存未按工具链指纹分 key"
+  ! grep -q 'pt1570-tc-\${{ env.SOURCE_HASH }}' "$WF" \
+    && ok "工具链缓存不再绑定 SOURCE_HASH" \
+    || bad "工具链缓存仍绑定 SOURCE_HASH（上游小改动会重编 10 分钟）"
   grep -q 'staging_dir/toolchain-\*' "$WF" \
     && ok "工具链缓存路径覆盖 staging_dir/toolchain-*" \
     || bad "工具链缓存路径不对"
-  grep -q 'pt1570-ccache-' "$WF" \
-    && ok "ccache 缓存已接入" || bad "缺 ccache 缓存"
+  grep -q 'pt1570-ccache-\${{ steps.resolve.outputs.cfg }}' "$WF" \
+    && ok "ccache 缓存按配置指纹分 key（与 SOURCE_HASH 解耦）" \
+    || bad "ccache 缓存未按配置指纹分 key"
+  ! grep -q 'pt1570-ccache-\${{ env.SOURCE_HASH }}' "$WF" \
+    && ok "ccache 缓存不再绑定 SOURCE_HASH" \
+    || bad "ccache 缓存仍绑定 SOURCE_HASH"
   grep -q 'pt1570-feeds-' "$WF" \
     && ok "feeds 目录缓存已接入" || bad "缺 feeds 缓存"
   grep -q 'build_initramfs' "$WF" \

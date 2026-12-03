@@ -56,8 +56,9 @@ env:
   # 需要字节级复现时，在 Run workflow 里填完整 40 位 SHA，例如最早验证过的
   # 基线 410d43d9f23fec86c199cdef7513526f251e7c89（2026-11-29）。
   # Clone 步骤统一用 `git fetch --depth=1 origin "$SOURCE_REF"`：
-  # 填 master 取最新 HEAD，填 SHA 精确检出。源码变化会让缓存 key
-  # （pt1570-tc-<SOURCE_HASH>-…）失效并触发重建，这是预期行为。
+  # 填 master 取最新 HEAD，填 SHA 精确检出。feeds 缓存仍随源码变；
+  # 工具链/ccache 已与 SOURCE_HASH 解耦（见 §3 缓存注释），不会因为
+  # 上游改 DTS/驱动就重编工具链。
   SOURCE_REF: ${{ github.event.inputs.source_ref || 'master' }}
   # 本次要编译的机型（workflow_dispatch 下拉选择，diy-part2/校验/Release 全跟随它）
   TARGET_MODEL: ${{ github.event.inputs.target_model || 'youhua_pt1570_r10' }}
@@ -177,10 +178,13 @@ jobs:
       # 3. 缓存：dl（源码包）+ toolchain/host（工具链）+ ccache + feeds
       #
       #    冷编译 ≈ 55 分钟，其中工具链 10~12 分钟、内核+包 25 分钟。
-      #    工具链 / ccache / feeds 三层都带上 SOURCE_HASH 与"配置指纹"：
-      #      * 源码未变时几乎必命中 -> 直接跳过工具链重编；
-      #      * 上游 master 前进、或填了新 SHA、或 diy/config 一变就换 key -> 绝不拿旧工具链编新代码。
-      #    所有缓存都 continue-on-error：命中不了就退回全量编译，不会让构建失败。
+      #    工具链 / ccache / feeds 三层分开绑 key：
+      #      * 工具链只绑"工具链指纹 + 配置指纹"，不绑 SOURCE_HASH —— 上游
+      #        master 改 DTS/驱动不该让 10~12 分钟工具链重编；
+      #      * ccache 只绑配置指纹 —— 内容寻址，源码变了自然 miss，不会编错；
+      #      * feeds 仍绑 SOURCE_HASH —— 与上游仓库内容一致最稳。
+      #    diy/config 一变两层都换 key；工具链配置（gcc/musl/kernel-headers）
+      #    变了只换工具链 key。所有缓存 continue-on-error，未命中退回全量编译。
       # =========================================================
       - name: Resolve cache key
         id: resolve
@@ -190,7 +194,17 @@ jobs:
           fp=$( { cat configs/*.config; sha256sum diy-part1.sh diy-part2.sh scripts/*; } \
                 | sha256sum | cut -c1-12 )
           echo "cfg=$fp" >> "$GITHUB_OUTPUT"
-          echo "cache cfg=$fp source=$SOURCE_HASH week=$(date +%Y%W)"
+          # 工具链指纹：只取 gcc/musl/kernel-headers/host 工具的构建规则，
+          # 不含目标板 DTS/驱动。上游 master 前进但工具链规则没变时保持命中，
+          # 避免每次都为 DTS 小改动重编 10~12 分钟工具链。
+          tfp=$( {
+            sha256sum rules.mk 2>/dev/null
+            find include toolchain tools -maxdepth 3 -type f \
+              \( -name '*.mk' -o -name 'Makefile' -o -name 'Config.in' -o -name 'build_version' \) \
+              -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum
+          } | sha256sum | cut -c1-12 )
+          echo "tc=$tfp" >> "$GITHUB_OUTPUT"
+          echo "cache cfg=$fp tc=$tfp source=$SOURCE_HASH week=$(date +%Y%W)"
 
       - name: Restore dl cache
         uses: actions/cache/restore@v4
@@ -211,9 +225,9 @@ jobs:
             ${{ env.BUILD_ROOT }}/openwrt/staging_dir/host
             ${{ env.BUILD_ROOT }}/openwrt/staging_dir/toolchain-*
             ${{ env.BUILD_ROOT }}/openwrt/build_dir/toolchain-*
-          key: pt1570-tc-${{ env.SOURCE_HASH }}-${{ steps.resolve.outputs.cfg }}
+          key: pt1570-tc-${{ steps.resolve.outputs.tc }}-${{ steps.resolve.outputs.cfg }}
           restore-keys: |
-            pt1570-tc-${{ env.SOURCE_HASH }}-
+            pt1570-tc-${{ steps.resolve.outputs.tc }}-
 
       # ccache：内容寻址，配置只改 rootfs 时命中率极高（kernel / wpad / luci 都命中）
       - name: Restore ccache
@@ -225,9 +239,9 @@ jobs:
             ${{ env.BUILD_ROOT }}/openwrt/.ccache
             ${{ env.BUILD_ROOT }}/openwrt/staging_dir/ccache
             ~/.ccache
-          key: pt1570-ccache-${{ env.SOURCE_HASH }}-${{ steps.resolve.outputs.cfg }}
+          key: pt1570-ccache-${{ steps.resolve.outputs.cfg }}
           restore-keys: |
-            pt1570-ccache-${{ env.SOURCE_HASH }}-
+            pt1570-ccache-
 
       # feeds：整目录缓存，命中后 feeds update 只做增量 pull（几十秒）
       - name: Restore feeds cache
@@ -378,7 +392,7 @@ jobs:
             ${{ env.BUILD_ROOT }}/openwrt/staging_dir/host
             ${{ env.BUILD_ROOT }}/openwrt/staging_dir/toolchain-*
             ${{ env.BUILD_ROOT }}/openwrt/build_dir/toolchain-*
-          key: pt1570-tc-${{ env.SOURCE_HASH }}-${{ steps.resolve.outputs.cfg }}
+          key: pt1570-tc-${{ steps.resolve.outputs.tc }}-${{ steps.resolve.outputs.cfg }}
 
       - name: Save ccache
         if: steps.compile.outputs.status == 'success' && steps.ccache_restore.outputs.cache-hit != 'true'
@@ -389,7 +403,7 @@ jobs:
             ${{ env.BUILD_ROOT }}/openwrt/.ccache
             ${{ env.BUILD_ROOT }}/openwrt/staging_dir/ccache
             ~/.ccache
-          key: pt1570-ccache-${{ env.SOURCE_HASH }}-${{ steps.resolve.outputs.cfg }}
+          key: pt1570-ccache-${{ steps.resolve.outputs.cfg }}
 
       # =========================================================
       # 6. 产物校验：files/ 逐文件比对 rootfs + sysupgrade 可启动性

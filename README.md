@@ -439,8 +439,15 @@ H10 机型生效。**注意**：这个 bug 在**运行中的旧固件**里也存
 switch，断言会在 `preflight.sh` 第 7b 节直接报错。
 
 **Q：为什么第一次（或改了 diy 脚本后）还是要编一小时？**
-缓存是"内容寻址 + 配置指纹"的：改了 `diy-part1/2.sh`、`.config` 或 `scripts/*`，工具链缓存的 key
-就会变，必须重建一次；之后同配置的构建才能吃到缓存。想确认命中情况，看这两处：
+缓存分三层，key 各自独立：
+
+- **工具链**：绑"工具链指纹（gcc/musl/kernel-headers/host 工具规则）+ 配置指纹"，
+  **不绑 `SOURCE_HASH`** —— 上游只改 DTS/驱动时继续命中，不再白编 10~12 分钟工具链。
+- **ccache**：只绑配置指纹，内容寻址；源码变了自然 miss，不会拿旧对象编错。
+- **feeds**：仍绑 `SOURCE_HASH`，保证与上游内容一致（增量 pull 几十秒）。
+
+所以只有首次编译、改了 `diy-part1/2.sh`/`.config`/`scripts/*`，或上游真的动了工具链规则时
+才需要重建工具链。想确认命中情况，看这两处：
 Actions 日志里 `Restore toolchain & host tools cache` 是否显示 `Cache restored`，
 以及编译结束时的 `ccache stats` 里 `Hits / Misses` 比例（正常 ≥ 70%）。
 
@@ -464,8 +471,9 @@ Actions 日志里 `Restore toolchain & host tools cache` 是否显示 `Cache res
 | 基座 | ImmortalWrt + Linux 6.18.64；feeds 含 `crysister/rtl9617c-packages` |
 | 最初适配基线 | `410d43d9f23fec86c199cdef7513526f251e7c89`（2026-11-29，`rtl9617c: dts: fix TYFZA1 realtek,uni-ports mapping to <4 2 1 0>`） |
 
-**默认 master vs 填 SHA**：写 `master` 会跟随上游前进——镜像内容、缓存 key
-（`pt1570-tc-<SOURCE_HASH>-…`）都会随 HEAD 变化，这是预期行为：上游一更新就触发重建，
+**默认 master vs 填 SHA**：写 `master` 会跟随上游前进——镜像内容随 HEAD 变化；
+feeds 缓存仍随 `SOURCE_HASH` 变，但**工具链和 ccache 已解耦**，上游改 DTS/驱动不会再
+触发 10~12 分钟工具链重编。工具链规则（gcc/musl/kernel-headers）真变了才换 key，
 避免拿旧工具链编新代码。需要字节级复现某次构建时，在 Run workflow 里填完整 40 位 SHA
 （例如上表的最初适配基线）；拉取失败会直接报错，不再静默回退。换上游提交后如果编译或
 启动异常，先对照 §11 的适配表核对适配层。
