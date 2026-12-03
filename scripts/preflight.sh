@@ -254,15 +254,21 @@ if [ -f "$D2" ]; then
   ! grep -qF "band_name == '2g' ?" "$D2" \
     && ok "不再编译期注入 SSID（由原厂 92 号脚本生成）" \
     || bad "diy-part2 仍在改写 mac80211.uc 的 SSID"
-  grep -qF "wireless.default_radio0.encryption='psk2'" files/etc/uci-defaults/92-tyfza1-wifi-default 2>/dev/null \
-    && ok "默认加密 = WPA2-PSK（与原厂 ITB 一致）" \
-    || bad "缺原厂 92 号脚本或未设置 WPA2-PSK"
-  grep -qF "wireless.default_radio0.ssid=\"TYFZA1-5G-" files/etc/uci-defaults/92-tyfza1-wifi-default 2>/dev/null \
-    && ok "5G SSID = TYFZA1-5G-xxxx（与原厂 ITB 一致）" \
-    || bad "原厂 92 号脚本未设置 5G SSID"
-  grep -qF "wireless.default_radio1.ssid=\"TYFZA1-" files/etc/uci-defaults/92-tyfza1-wifi-default 2>/dev/null \
-    && ok "2.4G SSID = TYFZA1-xxxx（与原厂 ITB 一致）" \
-    || bad "原厂 92 号脚本未设置 2.4G SSID"
+  grep -qF 'wireless.$vif.encryption=psk2' files/etc/uci-defaults/92-tyfza1-wifi-default 2>/dev/null \
+    && ok "默认加密 = WPA2-PSK（裸值，无字面引号）" \
+    || bad "缺 92 号脚本或加密值带引号（hostapd 会失配）"
+  ! grep -qE "encryption='psk2'|key='12345678'" files/etc/uci-defaults/92-tyfza1-wifi-default 2>/dev/null \
+    && ok "uci 值无字面单引号（修复加密/密钥失配）" \
+    || bad "92 号脚本 uci 值带字面单引号，hostapd 会拿到错误值"
+  grep -qF 'apply_vif default_radio0 "$model-5G-$suffix"' files/etc/uci-defaults/92-tyfza1-wifi-default 2>/dev/null \
+    && ok "5G SSID = <型号>-5G-xxxx（PT1570-R10，非 TYFZA1）" \
+    || bad "92 号脚本未设置型号化 5G SSID"
+  grep -qF 'apply_vif default_radio1 "$model-$suffix"' files/etc/uci-defaults/92-tyfza1-wifi-default 2>/dev/null \
+    && ok "2.4G SSID = <型号>-xxxx（PT1570-R10，非 TYFZA1）" \
+    || bad "92 号脚本未设置型号化 2.4G SSID"
+  grep -qF "model='PT1570-R10'" files/etc/uci-defaults/92-tyfza1-wifi-default 2>/dev/null \
+    && ok "型号前缀按 board_name 取（R10=PT1570-R10，4GE 保留 TYFZA1）" \
+    || bad "92 号脚本缺型号前缀映射"
   grep -q '^CONFIG_PACKAGE_wpad-mesh-openssl=y$' configs/youhua_pt1570-r10.config 2>/dev/null \
     && ok "wpad 变体 = wpad-mesh-openssl（与原厂 ITB 一致）" \
     || bad "配置未切到 wpad-mesh-openssl"
@@ -302,9 +308,16 @@ if [ -f "$D2" ]; then
   ! grep -qE '^\[ -n "\$suffix" \] \|\| exit 0' "$W92" 2>/dev/null \
     && ok "无 MAC 时不再 exit 0 被 boot 误删" \
     || bad "92 号脚本仍残留无 MAC 即 exit 0"
-  grep -qF "|| exit 1" "$W92" 2>/dev/null \
-    && ok "wifi-iface 未生成时返回 1 保留脚本重试" \
+  grep -qF "wifi config" "$W92" 2>/dev/null \
+    && ok "无线配置未生成时主动 wifi config 兜底（修复时序）" \
+    || bad "92 号脚本缺主动 wifi config，phy 晚起时 SSID 会停在默认值"
+  grep -qE "grep -q ['\"]=wifi-iface['\"] \|\| exit 1" "$W92" 2>/dev/null \
+    && ok "wifi-iface 始终缺失时返回 1 保留脚本重试" \
     || bad "92 号脚本缺时序重试保护"
+  grep -qF 'is_default_ssid()' "$W92" 2>/dev/null \
+    && ! grep -qE 'tyfza1_wifi_default.*\&\& exit 0' "$W92" 2>/dev/null \
+    && ok "SSID 默认值才重写、用户自定义不覆盖（升级也可自愈）" \
+    || bad "92 号脚本仍用一次性标记跳过，升级后 SSID 无法自愈"
 fi
 
 # ---------------------------------------------------------------
@@ -470,11 +483,23 @@ grep -q '新树无 rtl9617c-xram.c' scripts/patch-upstream.sh \
   || bad "patch-upstream 仍硬依赖旧 rtl9617c-xram.c"
 test -f files/etc/uci-defaults/96-pt1570-r10-leds \
   && ok "R10 面板灯纠正脚本在位" || bad "缺 96-pt1570-r10-leds"
-grep -q 'lan0|"\$vlan_dev"' files/etc/uci-defaults/95-pt1570-wan-default \
-  && ok "陈旧 wan=lan0 已纳入纠正白名单" || bad "95 脚本未覆盖陈旧 lan0 WAN"
 WAN_SCRIPT=files/etc/uci-defaults/95-pt1570-wan-default
+grep -q 'lan0' "$WAN_SCRIPT" \
+  && ok "陈旧 wan=lan0 已纳入纠正白名单" || bad "95 脚本未覆盖陈旧 lan0 WAN"
 grep -q 'youhua,pt1570-r10' "$WAN_SCRIPT" \
   && ok "WAN 默认脚本按板判别" || bad "WAN 默认脚本缺板级判别"
+# 2026-12-03：取消 pon0.1101 VLAN、WAN 默认 DHCP
+grep -qF "network.wan.proto='dhcp'" "$WAN_SCRIPT" \
+  && ok "WAN 默认协议 = DHCP" || bad "WAN 默认协议不是 DHCP"
+grep -qF "network.wan.device='pon0'" "$WAN_SCRIPT" \
+  && ok "WAN 设备 = pon0（不打 VLAN）" || bad "WAN 设备不是 pon0"
+! grep -qE 'uci -q set network\.@device.*type=8021q|vlan_dev="pon0' "$WAN_SCRIPT" 2>/dev/null \
+  && ok "不再创建 pon0.1101 8021q VLAN 设备" || bad "95 脚本仍在建 8021q VLAN"
+grep -qF 'uci -q delete "network.$sec"' "$WAN_SCRIPT" 2>/dev/null \
+  && ok "清理升级残留的旧 VLAN device" || bad "95 脚本不清旧 VLAN，升级后 DHCP 不生效"
+grep -q 'pppoe-wan' scripts/apply-board.sh \
+  && bad "01_leds 仍指向 pppoe-wan（DHCP 下应为 wan）" \
+  || ok "01_leds WAN 灯指向 wan（DHCP 接口名）"
 
 # ---------------------------------------------------------------
 sec "7d. 系统内升级修复（上游 8c91b228b4：release fitblk before sysupgrade）"

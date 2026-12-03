@@ -12,7 +12,7 @@
 |---|---|
 | SoC | Realtek RTL9617C，4×ARM Cortex-A55，target `rtl9617c/generic`（包架构 `aarch64_cortex-a53`，跟新上游 `CPU_TYPE`） |
 | 有线 | 4×GE（内部 GPHY 4 颗），面板标 LAN1–LAN4 |
-| 上行 | PON（`rtl9617c-pon-control`，默认 VLAN `1101` + PPPoE |
+| 上行 | PON（`rtl9617c-pon-control`），WAN = `pon0` + DHCP（2026-12-03 起取消 VLAN 1101 / PPPoE） |
 | 5G | RTL8852CE（PCIe0 → `phy0`），协议/信道由驱动能力推导（HE80 / auto） |
 | 2.4G | RTL8192XBE（PCIe1 → `phy1`），协议/信道由驱动能力推导（HE20 / auto） |
 | 存储 | SPI NAND + UBI 5 分区；rootfs 以 FIT 子镜像形式挂在 `/dev/fit0` |
@@ -39,8 +39,11 @@
 | 管理地址 | `192.168.1.1`（root 无密码，首登请自行设置） |
 | 主机名 | 跟随机型，如 `PT1570-R10` |
 | 时区 | `Asia/Shanghai`，NTP 用国内源（aliyun / tencent / ntsc / cn.pool） |
-| 5G | SSID `TYFZA1-5G-<MAC末4位>`，**WPA2-PSK / `12345678`** |
-| 2.4G | SSID `TYFZA1-<MAC末4位>`，**WPA2-PSK / `12345678`** |
+| 5G | SSID `PT1570-R10-5G-<MAC末4位>`，**WPA2-PSK / `12345678`** |
+| 2.4G | SSID `PT1570-R10-<MAC末4位>`，**WPA2-PSK / `12345678`** |
+
+> SSID 前缀按机型取（`PT1570-R10` / `PT1570-H10`），非 pt1570 板型（如 TYFZA1-4GE）保留 `TYFZA1`。
+> 首启脚本只在 SSID 仍是默认值（空 / OpenWrt / ImmortalWrt / 旧 `TYFZA1-*`）时重写，用户自定义的 SSID 不会被覆盖；升级固件后也能自愈。
 
 ---
 
@@ -57,7 +60,7 @@
 │   ├── etc/init.d/97-wifi-roaming            # 原厂 11k/v 自愈脚本（随包保留，未 enable，不开机执行）
 │   ├── etc/uci-defaults/92-tyfza1-wifi-default     # 原厂 SSID + WPA2-PSK（首启生成）
 │   ├── etc/uci-defaults/92-tyfza1-wireless-country # 原厂 country=CN
-│   ├── etc/uci-defaults/95-pt1570-wan-default  # 默认 WAN：pon0.1101 + PPPoE + PON FE
+│   ├── etc/uci-defaults/95-pt1570-wan-default  # 默认 WAN：pon0 + DHCP（取消 VLAN 1101）+ PON FE
 │   ├── etc/uci-defaults/96-pt1570-r10-leds     # 面板灯 → 真实网口
 │   ├── etc/uci-defaults/97-pt1570-r10-wifi24   # 2.4G 首启兜底：country/启用/不隐藏（见 §6）
 │   ├── etc/uci-defaults/98-pt1570-r10-wifi-stability  # 断流缓解：不踢空闲终端 + country（见 FAQ）

@@ -1,24 +1,39 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Enable both radios on first boot with an SSID derived from the unit's LAN MAC
-# so a freshly flashed board is usable without touching the web UI first.
-# Runs once; system.@system[0].tyfza1_wifi_default marks a completed setup so a
-# user who later changes SSID or key keeps that choice across reboots.
-[ "$(uci -q get system.@system[0].tyfza1_wifi_default)" = "1" ] && exit 0
-
-# PT1570-R10-CI 适配（2026-11-19）：原厂 ITB 的 S09tyfza1-factory 用
-# /usr/share/tyfza1/factory.uc 生成 /tmp/tyfza1-factory/lan_mac；本仓库用的是
-# 284B 校准修复版 tyfza1-factory，factory 卷缺失/魔数错/MAC 全 FF 时不会写
-# lan_mac。而 br-lan 由 netifd 在 S20network 才创建，uci_apply_defaults 跑在
-# S10boot，此时也不存在。原版脚本两个来源同时落空就直接 `exit 0` 退出，
-# 且返回 0 会被 boot 当成"已应用"删除 —— 从此再也不执行，结果是
-# 5G 停在 disabled=1、SSID=OpenWrt、加密=none（上游 mac80211.uc 的默认）。
-# 故补齐本机在 S10 阶段已存在的 MAC 源，并保证即使全部落空也照样下发默认配置。
+# 首启无线默认值：启用双频、下型号化 SSID + WPA2-PSK。
 #
-# 时序保护：wifi-iface 由 ieee80211 hotplug(10-wifi-detect) 生成，可能晚于本脚本。
-# 此时返回 1（不是 0），boot 会保留脚本、下次开机重试，绝不往不存在的节里写。
+# 2026-12-03 重写（PT1570-R10-CI）：
+#   1) 根因——新上游 crysister/rtl9617c-immortalwrt 的 wifi-iface 由
+#      hotplug(10-wifi-detect) 在 phy 起来后调用 mac80211.uc 动态生成。
+#      旧脚本在 uci-defaults(S10boot) 阶段直接要求"已有 wifi-iface"，
+#      此时 phy 往往还没注册 -> exit 1；等配置生成时已是 mac80211.uc
+#      默认 SSID=ImmortalWrt / encryption=none，看起来就是"无线没启用"。
+#      升级场景更糟：tyfza1_wifi_default=1 残留，脚本直接跳过，SSID 永久
+#      回不到设定值。
+#   2) 修复——主动 wifi config 兜底；SSID 仍是"默认值/旧 TYFZA1 前缀"时
+#      才重写，已是 PT1570-* 或用户自定义名则一律不碰（尊重用户改动）。
+#      这样首启、升级、重复执行三种场景都能自愈，且不会覆盖用户 SSID。
+#   3) SSID 前缀由型号决定：PT1570-R10 / PT1570-H10；非 pt1570 板型
+#      （如 TYFZA1-4GE）保留 TYFZA1 前缀，避免张冠李戴。
+
+# 时序保护：先确保 /etc/config/wireless 里已有 wifi-iface。
+# 新上游是 ucode 生成器 + hotplug，S10 阶段可能还没跑；这里主动触发一次。
+if ! uci -q show wireless | grep -q '=wifi-iface'; then
+	command -v wifi >/dev/null 2>&1 && wifi config >/dev/null 2>&1 || true
+fi
+# 仍没有就返回 1：boot 会保留本脚本，等下次开机（phy 就绪后）重试，
+# 绝不往不存在的 section 里写。
 uci -q show wireless | grep -q '=wifi-iface' || exit 1
 
+# 型号前缀（按 board_name 取，避免 4GE 等非 pt1570 板被误标）
+bname=$(board_name 2>/dev/null)
+case "$bname" in
+	*pt1570-r10*) model='PT1570-R10' ;;
+	*pt1570-h10*) model='PT1570-H10' ;;
+	*)            model='TYFZA1' ;;
+esac
+
+# SSID 后缀取 LAN MAC 末 4 位；拿不到也照样下发，用 0000 兜底。
 base=""
 for f in /tmp/tyfza1-factory/lan_mac \
          /sys/class/net/br-lan/address \
@@ -29,21 +44,41 @@ for f in /tmp/tyfza1-factory/lan_mac \
 	base=$(tr -d ':' < "$f" | tr 'A-F' 'a-f')
 	[ -n "$base" ] && break
 done
-
 suffix=$(printf '%s' "$base" | tail -c 4)
 [ -n "$suffix" ] || suffix="0000"
 
+# 只重写"默认/陈旧"SSID；用户自定义名一律保留。
+# 视为可重写：空、OpenWrt、ImmortalWrt、旧 TYFZA1-*、本脚本自己的 PT1570-*。
+is_default_ssid() {
+	case "$1" in
+		''|OpenWrt|ImmortalWrt|TYFZA1-*|PT1570-*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+apply_vif() {
+	local vif="$1" ssid="$2"
+	ssid_now=$(uci -q get "wireless.$vif.ssid")
+	is_default_ssid "$ssid_now" || return 0
+	uci -q set "wireless.$vif.disabled=0"
+	uci -q set "wireless.$vif.ssid=$ssid"
+	# 注意：uci 值里不能带字面单引号，否则 hostapd 拿到的是 "'psk2'"，
+	# 加密不匹配、终端连不上（看起来就是"无线没启用"）。
+	uci -q set "wireless.$vif.encryption=psk2"
+	uci -q set "wireless.$vif.key=12345678"
+}
+
+# radio0=5G、radio1=2.4G（与原厂 ITB 的 mac80211.uc 注册顺序一致）
+apply_vif default_radio0 "$model-5G-$suffix"
+apply_vif default_radio1 "$model-$suffix"
+
+# 频段设备强制启用（mac80211.uc 默认 disabled=0，这里再兜一次防残留禁用）
 uci -q set wireless.radio0.disabled='0'
 uci -q set wireless.radio1.disabled='0'
-uci -q set wireless.default_radio0.disabled='0'
-uci -q set wireless.default_radio0.ssid="TYFZA1-5G-$suffix"
-uci -q set wireless.default_radio0.encryption='psk2'
-uci -q set wireless.default_radio0.key='12345678'
-uci -q set wireless.default_radio1.disabled='0'
-uci -q set wireless.default_radio1.ssid="TYFZA1-$suffix"
-uci -q set wireless.default_radio1.encryption='psk2'
-uci -q set wireless.default_radio1.key='12345678'
-uci -q set system.@system[0].tyfza1_wifi_default='1'
+
 uci -q commit wireless
+
+# 兼容旧标记：写 1 表示"已处理过"，但不再用它跳过——是否跳过由 SSID 决定。
+uci -q set system.@system[0].tyfza1_wifi_default='1'
 uci -q commit system
 exit 0

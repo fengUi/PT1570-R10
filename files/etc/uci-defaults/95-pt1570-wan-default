@@ -1,79 +1,77 @@
 #!/bin/sh
-# PT1570-R10：出厂默认 WAN = pon0.<wan_vlan>（8021q）+ PPPoE。
+# PT1570-R10：出厂默认 WAN = pon0（不打 VLAN 标签）+ DHCP。
 #
-# 2026-11-11 真机（run15 initramfs + 移动 XGPON 线路）实证：
-#   WAN 必须打 VLAN 标签：untagged pon0 连 PADO 都收不到；
-#   pon0.1101 → PADI/PADO/PADR/PADS 全部正常，PPPoE 拿到 100.125.x.x。
+# 2026-12-03 变更（按用户要求）：
+#   - 取消 pon0.1101（8021q VLAN）子接口：不再创建 8021q device，WAN 直接
+#     用 pon0。旧版本因真机 XG-PON 线路需 VLAN 1101 才收得到 PADO 而建 VLAN，
+#     现改为 DHCP 上行，VLAN 配置一并移除。
+#   - WAN 协议由 pppoe 改为 dhcp，去掉 PPPoE 账号/MTU 相关默认值。
+#   - 升级场景：清理陈旧的 pon0.1101 device 与 pppoe 残留字段，否则旧配置
+#     仍在、DHCP 不生效。
 #
-# 2026-11-30 适配 crysister/rtl9617c-immortalwrt：
-#   新 pon 包（rtl9617c-pon-control）的 /etc/config/pon 只有
-#   enabled / mode / llid_count / equipment_id / onu_mac / serial_number /
-#   log_verbose —— **没有 wan_vlan，也没有 offload**。
-#     * VLAN 与 WAN 设备一律在 /etc/config/network 里描述，本脚本负责建；
-#     * FE 数据面由驱动在 PON 链路 up 时自己 enable_datapath()，不再需要
-#       uci 开关（旧版本写死的那条 offload 选项在新栈里是死选项，写了也无用）。
-#   因此这里只做三件事：补 mode（空值时）、建 8021q 设备、把 wan 指到它。
-#
-# 边界：只在相关项仍是默认/陈旧值时动手，用户或其它脚本写过的值一律不碰。
-# 凭据（username/password）保持为空，必须由用户填写。
-#
-# 执行顺序：uci-defaults 按文件名排序，本脚本排在厂商脚本之后；99-pt1570-fit
-# 再兜一次 FIT 相关项。脚本跑完由 rc 删除，sysupgrade 保留配置时不会重跑。
+# 边界：只改"仍是默认/陈旧值"的项；用户手动写过的 device/proto 一律不碰。
+# 执行后由 rc 删除，sysupgrade 保留配置时不会重跑。
 
 [ "$(board_name)" = "youhua,pt1570-r10" ] || exit 0
-
-# R10 实测：XG-PON 线路，VLAN 1101。
-wan_vlan=1101
-vlan_dev="pon0.$wan_vlan"
 
 changed=0
 
 # ---- 1. PON 模式：仅在未设置时补 xgpon ----
 # 新包 mode 取值 gpon|xgpon|xgspon|epon|epon-d10g|epon-bi10g；
-# 留空时 init 脚本会退回设备端 serdes 的默认值，R10 上不可靠，故显式写。
+# 留空时 init 脚本退回设备端 serdes 默认值，R10 上不可靠，故显式写。
 if [ -z "$(uci -q get pon.pon.mode)" ]; then
   uci -q set pon.pon.mode='xgpon'
   changed=1
 fi
 
-# ---- 2. 8021q 设备（mtu 1500：PPPoE 底层口必须 >=1500） ----
-found=0
-index=0
-while uci -q get "network.@device[$index]" >/dev/null; do
-  if [ "$(uci -q get "network.@device[$index].name")" = "$vlan_dev" ]; then
-    found=1
-    uci -q get "network.@device[$index].mtu" >/dev/null || {
-      uci -q set "network.@device[$index].mtu=1500"; changed=1; }
-    break
+# ---- 2. 清理陈旧的 pon0.1101（8021q）设备 ----
+# 从后往前删，避免匿名 section 索引位移。命中条件：type=8021q 且
+# （name 或 ifname 指向 pon0 的 VLAN 子接口）。用户自建的其它 VLAN 不动。
+# 索引取"所有 @device[N] 中的最大 N"，不能数 name 行数——中间有 section
+# 缺 name 字段时会少算，导致末尾的旧 VLAN 设备清不掉。
+index=$(uci -q show network 2>/dev/null \
+  | sed -n 's/^network\.@device\[\([0-9]*\)\]\..*/\1/p' \
+  | sort -n | tail -1)
+[ -n "$index" ] || index=0
+while [ "$index" -gt 0 ]; do
+  index=$((index - 1))
+  sec="@device[$index]"
+  d_name=$(uci -q get "network.$sec.name")
+  d_type=$(uci -q get "network.$sec.type")
+  d_ifname=$(uci -q get "network.$sec.ifname")
+  if [ "$d_type" = "8021q" ] && { [ "$d_name" = "pon0.1101" ] || [ "$d_ifname" = "pon0" ]; }; then
+    uci -q delete "network.$sec"
+    changed=1
   fi
-  index=$((index + 1))
 done
-if [ "$found" = "0" ]; then
-  uci -q add network device >/dev/null
-  # ⚠️ 这里不能给 uci 值加单引号：外层是双引号，内部的单引号会被 uci 当成值的一部分，
-  #    netifd 拿到的就是带引号的 8021q，VLAN 设备建不出来。
-  uci -q set "network.@device[$index].type=8021q"
-  uci -q set "network.@device[$index].ifname=pon0"
-  uci -q set "network.@device[$index].vid=$wan_vlan"
-  uci -q set "network.@device[$index].name=$vlan_dev"
-  uci -q set "network.@device[$index].mtu=1500"
-  changed=1
-fi
 
-# ---- 3. WAN 接口：设备名 / 协议 / MTU ----
+# ---- 3. WAN 接口：pon0 + DHCP ----
 wan_dev=$(uci -q get network.wan.device)
 [ -n "$wan_dev" ] || wan_dev=$(uci -q get network.wan.ifname)
+proto=$(uci -q get network.wan.proto)
 case "$wan_dev" in
-  # lan0：2026-11-13 之前的产物把面板 LAN4（NI port0）错命名为 lan0 并当 WAN
-  #（上游命名 switch 按 2.5G 板写死）。R10 的 WAN 是 PON 光口，lan0 属陈旧错值。
-  ''|pon0|pon0.3961|lan0|"$vlan_dev")
+  # 空 / 旧 VLAN / pppoe-wan / 陈旧错误 lan0 -> 归一到 pon0 + dhcp
+  ''|pon0.1101|pon0.3961|lan0|pppoe-wan|pon0)
     uci -q set network.wan='interface'
-    uci -q set network.wan.device="$vlan_dev"
+    uci -q set network.wan.device='pon0'
     uci -q delete network.wan.ifname
-    uci -q set network.wan.proto='pppoe'
-    uci -q set network.wan.mtu='1492'
-    uci -q set network.wan.ipv6='1'
+    uci -q set network.wan.proto='dhcp'
+    # 清掉 PPPoE 遗留字段（对 dhcp 无意义，留着会在 LuCI 里显示错乱）
+    uci -q delete network.wan.username
+    uci -q delete network.wan.password
+    uci -q delete network.wan.mtu
+    uci -q delete network.wan.pppd_options
     changed=1
+    ;;
+  *)
+    # 用户已手动指定别的 WAN 设备：只把仍是 pppoe 的协议归到 dhcp
+    if [ "$proto" = "pppoe" ]; then
+      uci -q set network.wan.proto='dhcp'
+      uci -q delete network.wan.username
+      uci -q delete network.wan.password
+      uci -q delete network.wan.pppd_options
+      changed=1
+    fi
     ;;
 esac
 
@@ -91,7 +89,7 @@ if [ "$changed" = "1" ]; then
   uci -q commit network
   uci -q commit pon
   uci -q commit firewall
-  logger -t pt1570-wan "default WAN -> $vlan_dev (pppoe), PON FE managed by driver"
+  logger -t pt1570-wan "default WAN -> pon0 (dhcp), VLAN 1101 removed, PON FE managed by driver"
 fi
 
 exit 0

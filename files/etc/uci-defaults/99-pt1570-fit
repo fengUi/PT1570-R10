@@ -63,7 +63,8 @@ esac
 
 # ---- LAN 接线 ----
 # ✅ 2026-11-09 R10 真机 FDT 实证：4×GE 内部 GPHY（MDIO reg 1..4），
-#    netdev 为 lan1..lan4；PON 侧有 pon0 / pon0.1101，WAN 走 pppoe-wan。
+#    netdev 为 lan1..lan4；PON 侧为 pon0，WAN 走 pon0 + DHCP
+#    （2026-12-03 起取消 pon0.1101 VLAN，见 95 脚本）。
 #    新上游 02_network 本来没有 R10 case，apply-board.sh 已注入
 #    ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "pon0"。
 #    新固件真机启动后仍需用 `ip -br link` 复核一次。

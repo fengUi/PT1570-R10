@@ -107,14 +107,18 @@ echo "---- [1b/7] 无线方案（完全对齐 ITB 原厂固件） ----"
 WIFI_DEF=files/etc/uci-defaults/92-tyfza1-wifi-default
 test -f "$WIFI_DEF" \
   || fail "缺少原厂无线默认脚本 $WIFI_DEF"
-grep -qF "wireless.default_radio0.ssid=\"TYFZA1-5G-" "$WIFI_DEF" \
-  || fail "$WIFI_DEF 未设置原厂 5G SSID"
-grep -qF "wireless.default_radio1.ssid=\"TYFZA1-" "$WIFI_DEF" \
-  || fail "$WIFI_DEF 未设置原厂 2.4G SSID"
-grep -qF "wireless.default_radio0.encryption='psk2'" "$WIFI_DEF" \
-  || fail "$WIFI_DEF 未设置 WPA2-PSK"
-grep -qF "wireless.default_radio0.key='12345678'" "$WIFI_DEF" \
-  || fail "$WIFI_DEF 未设置原厂默认密钥"
+grep -qF 'apply_vif default_radio0 "$model-5G-$suffix"' "$WIFI_DEF" \
+  || fail "$WIFI_DEF 未设置型号化 5G SSID"
+grep -qF 'apply_vif default_radio1 "$model-$suffix"' "$WIFI_DEF" \
+  || fail "$WIFI_DEF 未设置型号化 2.4G SSID"
+grep -qF "model='PT1570-R10'" "$WIFI_DEF" \
+  || fail "$WIFI_DEF 缺 PT1570-R10 型号前缀映射"
+grep -qF 'wireless.$vif.encryption=psk2' "$WIFI_DEF" \
+  || fail "$WIFI_DEF 未设置 WPA2-PSK（裸值）"
+grep -qF 'wireless.$vif.key=12345678' "$WIFI_DEF" \
+  || fail "$WIFI_DEF 未设置默认密钥（裸值）"
+! grep -qE "encryption='psk2'|key='12345678'" "$WIFI_DEF" \
+  || fail "$WIFI_DEF 的 uci 值带字面单引号，hostapd 会失配"
 # 2026-11-19 启动链路复核：factory 卷异常时 /tmp/tyfza1-factory/lan_mac 不存在，
 # br-lan 在 S10boot 也还没建，原版 92 号脚本会 exit 0 提前退出并被 boot 删除，
 # 导致 5G 停在 disabled=1 / SSID=OpenWrt / 加密=none。CI 版必须有回退与重试。
@@ -124,6 +128,10 @@ grep -qF 'suffix="0000"' "$WIFI_DEF" \
   || fail "$WIFI_DEF 仍会在无 MAC 时 exit 0 被 boot 删除"
 grep -qF "|| exit 1" "$WIFI_DEF" \
   || fail "$WIFI_DEF 缺 wifi-iface 时序重试保护"
+grep -qF "wifi config" "$WIFI_DEF" \
+  || fail "$WIFI_DEF 缺主动 wifi config（phy 晚起时 SSID 会停在默认值）"
+grep -qF 'is_default_ssid()' "$WIFI_DEF" \
+  || fail "$WIFI_DEF 缺默认值自愈判定（升级后 SSID 无法恢复）"
 # htmode / 信道仍交还驱动推导：模板里不允许残留旧的 HT20 钉死。
 if [ -f "$WIFI_UC" ]; then
   if grep -qE 'htmode[[:space:]]*=[[:space:]]*"HT20"' "$WIFI_UC"; then
@@ -135,7 +143,7 @@ if [ -f "$WIFI_UC" ]; then
 else
   echo "::warning::未找到 $WIFI_UC，跳过模板核验"
 fi
-echo "✅ 无线默认：原厂 TYFZA1-xxxx / TYFZA1-5G-xxxx + WPA2-PSK（首启由 92 号脚本生成）"
+echo "✅ 无线默认：PT1570-R10-xxxx / PT1570-R10-5G-xxxx + WPA2-PSK（首启由 92 号脚本生成，默认值自愈）"
 
 echo "---- [1c/7] 2.4G 开机兜底脚本 ----"
 # ---- 1c. 2.4G 开机兜底：首启阶段补齐 country / 启用 / 不隐藏 ----
@@ -399,27 +407,28 @@ grep -q '^CONFIG_LEDS_TYFZA1=y$' target/linux/rtl9617c/config-6.18 \
   || fail "target config-6.18 缺 CONFIG_LEDS_TYFZA1=y（rtl_ax_ap 会 undefined symbol）"
 echo "  OK   RTL_AX_AP + LEDS_TYFZA1（移植层已注入）"
 
-# 默认 WAN = pon0.1101 + PPPoE（2026-11-11 真机实证——仅 R10 验证过）。
-# 其它机型的上行 VLAN 未在本仓库验证，不带这套默认值，由上游默认配置接管。
+# 默认 WAN = pon0 + DHCP（2026-12-03 按用户要求取消 pon0.1101 VLAN / PPPoE）。
+# 其它机型的上行未在本仓库验证，不带这套默认值，由上游默认配置接管。
 WAN_DEF=files/etc/uci-defaults/95-pt1570-wan-default
 if [ "$PROFILE" = "youhua_pt1570_r10" ]; then
   test -f "$WAN_DEF" \
     || fail "缺少默认 WAN 的 uci-defaults 脚本"
-  grep -q 'wan_vlan=1101' "$WAN_DEF" \
-    || fail "默认上网 VLAN 未设为 1101"
-  grep -q 'network.wan.proto=.pppoe.' "$WAN_DEF" \
-    || fail "默认 WAN 未设为 PPPoE"
+  grep -qF "network.wan.proto='dhcp'" "$WAN_DEF" \
+    || fail "默认 WAN 未设为 DHCP"
+  grep -qF "network.wan.device='pon0'" "$WAN_DEF" \
+    || fail "默认 WAN 未指向 pon0"
+  # 不再创建 8021q VLAN 子接口；旧版本 pon0.1101 仅作为清理对象出现。
+  ! grep -qE 'uci -q set network\.@device.*type=8021q|vlan_dev=' "$WAN_DEF" \
+    || fail "$WAN_DEF 仍在创建 8021q VLAN 子接口（应已取消）"
   # 新 pon 包（rtl9617c-pon-control）的 /etc/config/pon 没有 offload 选项，
   # FE 数据面由驱动 enable_datapath() 自管；脚本里再写 uci 开关属于误导。
   ! grep -q 'pon\.pon\.offload' "$WAN_DEF" \
     || fail "$WAN_DEF 仍在写新栈不存在的 pon.pon.offload"
-  ! grep -q "type='8021q'" "$WAN_DEF" \
-    || fail "uci 值里出现了字面单引号，netifd 认不出设备类型"
-  echo "  OK   default WAN -> pon0.1101 (pppoe)，FE 由驱动自管"
+  echo "  OK   default WAN -> pon0 (dhcp), no VLAN, FE 由驱动自管"
 else
-  # 同步删掉资产树与源码树两份副本，避免 payload 校验 MISMATCH / 镜像带错 VLAN
+  # 同步删掉资产树与源码树两份副本，避免 payload 校验 MISMATCH / 镜像带错默认值
   rm -f "$WAN_DEF" "$ASSETS/files/etc/uci-defaults/95-pt1570-wan-default"
-  echo "  SKIP default WAN（$PROFILE 非 R10，VLAN 未验证，交由上游默认）"
+  echo "  SKIP default WAN（$PROFILE 非 R10，交由上游默认）"
 fi
 
 # 板级注入核验

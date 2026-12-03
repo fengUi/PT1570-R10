@@ -191,14 +191,14 @@ import pathlib, sys
 leds, network = (pathlib.Path(p) for p in sys.argv[1:3])
 
 led_case = '''youhua,pt1570-r10)
-    ucidef_set_led_netdev "wan" "WAN" "LED_PPP_G" "pppoe-wan" "link"
+    ucidef_set_led_netdev "wan" "WAN" "LED_PPP_G" "wan" "link tx rx"
     ucidef_set_led_netdev "lan1" "LAN1" "LED_EPHY0" "lan1"
     ucidef_set_led_netdev "lan2" "LAN2" "LED_EPHY1" "lan2"
     ucidef_set_led_netdev "lan3" "LAN3" "LED_EPHY2" "lan3"
     ucidef_set_led_netdev "lan4" "LAN4" "LED_EPHY3" "lan4"
 \t;;
 tianyi,tyfza1-4ge)
-    ucidef_set_led_netdev "wan" "WAN" "LED_PPP_G" "pppoe-wan" "link"
+    ucidef_set_led_netdev "wan" "WAN" "LED_PPP_G" "wan" "link tx rx"
     ucidef_set_led_netdev "lan1" "LAN1" "LED_EPHY0" "lan1"
     ucidef_set_led_netdev "lan2" "LAN2" "LED_EPHY1" "lan2"
     ucidef_set_led_netdev "lan3" "LAN3" "LED_EPHY2" "lan3"
