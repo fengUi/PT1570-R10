@@ -43,31 +43,42 @@ done
 
 # ---------------------------------------------------------------
 sec "2. 换行符（CRLF 曾让 CI 秒挂）"
-python3 - <<'PY' && ok "所有文本文件均为 LF" || bad "存在 CRLF 文件"
-import pathlib, sys
-bad = [str(p) for p in pathlib.Path('.').rglob('*')
-       if p.is_file()
-       and '.git' not in p.parts          # .git 二进制对象天然含 \r，跳过
-       and p.suffix.lower() != '.bin'
-       and b'\r' in p.read_bytes()]
-for b in bad[:5]: print("    CR:", b)
+# 仓库不再依赖 .gitattributes：换行由 workflow 的 Normalize line endings 步骤
+# 在编译前按 git 跟踪清单统一归一化（二进制自动跳过）。这里只做内容检查：
+# 工作区有 CRLF 只告警（Windows autocrlf=true 检出即如此），硬性要求是
+# workflow 里那个归一化步骤必须在位。
+CRLF_LIST=$(python3 - <<'PY'
+import pathlib, subprocess, sys
+out = subprocess.run(["git", "ls-files", "-z"], capture_output=True).stdout
+bad = []
+for raw in out.split(b"\0"):
+    if not raw:
+        continue
+    p = pathlib.Path(raw.decode())
+    if not p.is_file():
+        continue
+    d = p.read_bytes()
+    if b"\x00" in d[:8192]:      # 二进制跳过
+        continue
+    if b"\r" in d:
+        bad.append(str(p))
+for b in bad[:5]:
+    print(b)
 sys.exit(1 if bad else 0)
 PY
+) && ok "工作区文本文件均为 LF" \
+  || warn "工作区有文本文件是 CRLF（workflow 会归一化，不影响编译）：$(echo "$CRLF_LIST" | tr '\n' ' ')"
 
-# .gitattributes 是给本地 git 用的护栏（Windows 上 core.autocrlf=true 会把
-# 脚本写成 CRLF 再提交）。但网页上传会静默丢掉点开头的文件 —— 2026-11-14
-# 的 run 就是因此失败：仓库里没有 .gitattributes，这里硬 fail，编译被拦住。
-# 所以：有它就必须写好 eol=lf；没有它只警告，但要求 workflow 里确实有
-# 运行时 CRLF 归一化步骤兜底（那才是最后一道防线）。
-if [ -f .gitattributes ]; then
-  grep -q 'eol=lf' .gitattributes \
-    && ok ".gitattributes 锁定 LF" \
-    || bad ".gitattributes 存在但没写 eol=lf（本地 git 仍可能写入 CRLF）"
-else
-  if [ -n "$WF" ] && grep -q 'Normalize line endings' "$WF"; then
-    warn "缺 .gitattributes（网页上传会丢点文件）；已有 workflow 归一化兜底，不影响编译"
+if [ -n "$WF" ] && [ -f "$WF" ]; then
+  NSTEP=$(awk '/- name: Normalize line endings/{f=1;next} f&&/^      - name:/{exit} f' "$WF")
+  if [ -n "$NSTEP" ]; then
+    grep -q 'git", "ls-files"' <<<"$NSTEP" \
+      && ok "workflow 按 git 清单归一化换行（不依赖 .gitattributes）" \
+      || bad "workflow 归一化只覆盖固定后缀，仍有漏文件风险"
+    grep -q 'LINE_ENDING_OK' <<<"$NSTEP" \
+      && ok "换行归一化日志标记在位" || bad "缺 LINE_ENDING_OK 标记"
   else
-    bad "缺 .gitattributes，且 workflow 没有 CRLF 归一化步骤（CRLF 脚本在路由器上必挂）"
+    bad "缺 Normalize line endings 步骤（换行只靠仓库状态，不可靠）"
   fi
 fi
 

@@ -94,18 +94,25 @@ jobs:
       - name: Normalize line endings (CRLF -> LF)
         run: |
           set -eu
-          n=0
-          while IFS= read -r -d '' f; do
-            if grep -q $'\r' "$f" 2>/dev/null; then
-              sed -i 's/\r$//' "$f"
-              n=$((n+1))
-            fi
-          done < <(find "$GITHUB_WORKSPACE" -name .git -prune -o -type f \
-              \( -name '*.sh' -o -name '*.py' -o -name '*.mk.inc' -o -name '*.mk' \
-                 -o -name '*.c' -o -name '*.h' -o -name '*.uc' \
-                 -o -name '*.dts' -o -name '*.dtsi' -o -name '*.patch' \
-                 -o -path '*/files/etc/*' \) -print0)
-          echo "LINE_ENDING_OK normalized=$n"
+          # 不依赖 .gitattributes：按 git 跟踪清单逐个归一化，二进制（前 8KB 含 NUL）
+          # 跳过。网页上传/Windows autocrlf 造成的 CRLF 都在编译前收敛掉。
+          python3 - <<'PY'
+          import pathlib, subprocess
+          out = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout
+          n = 0
+          for raw in out.split(b"\0"):
+              if not raw:
+                  continue
+              p = pathlib.Path(raw.decode())
+              if not p.is_file():
+                  continue
+              data = p.read_bytes()
+              if b"\x00" in data[:8192] or b"\r" not in data:
+                  continue
+              p.write_bytes(data.replace(b"\r\n", b"\n"))
+              n += 1
+          print(f"LINE_ENDING_OK normalized={n}")
+          PY
 
       # =========================================================
       # 1. 释放磁盘 + 编译环境（合并原两步）

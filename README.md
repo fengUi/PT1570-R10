@@ -82,9 +82,14 @@
 │   └── verify-fit-boot.py           # 产物 FIT 结构 + bootargs 可启动性校验
 ├── .github/workflows/
 │   └── Build-PT1570-R10.yml         # 唯一 workflow（32 步）
-├── .gitattributes                   # 全仓锁定 LF
-└── .gitignore                       # 忽略编译产物 / 本地缓存
 ```
+
+> 仓库不依赖 `.gitattributes` / `.gitignore`：换行由 workflow 的
+> `Normalize line endings` 步骤按 git 清单在编译前统一归一化（二进制自动跳过），
+> 文件权限由 `Apply custom rootfs files` 在拷贝后统一 chmod，二者都不看仓库里
+> 存的 mode。本地编译产物（`openwrt/`、`dl/`、`*.itb` 等）不要提交即可。
+> Windows 本地若开了 `core.autocrlf=true`，建议 `git config core.autocrlf false`，
+> 避免固件 bin 被当作文本转换（CI 侧不受影响）。
 
 ---
 
