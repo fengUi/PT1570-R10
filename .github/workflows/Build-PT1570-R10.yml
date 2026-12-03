@@ -284,19 +284,26 @@ jobs:
       - name: Apply custom rootfs files
         run: |
           set -e
-          cp -a "$GITHUB_WORKSPACE/files" "$BUILD_ROOT/openwrt/files"
-          # 关键：Git 仓库里的权限位不可靠（网页上传一律 100644），
-          # /etc/init.d 下的脚本丢了 +x 就永远不会执行——tyfza1-factory 不执行
-          # => 校准文件没生成 => 驱动 request_firmware -2 => 无线全无（2026-11-14 真机定位）。
-          # 这里对所有需要执行的脚本统一补 0755，不依赖仓库里的 mode。
-          find "$BUILD_ROOT/openwrt/files/etc/init.d" \
-               "$BUILD_ROOT/openwrt/files/etc/uci-defaults" \
-               -type f -exec chmod 0755 {} + 2>/dev/null || true
-          find "$BUILD_ROOT/openwrt/files" -name '*.sh' -type f -exec chmod 0755 {} + 2>/dev/null || true
-          # 兜底断言：init.d 里没有可执行脚本就说明上面的 chmod 没生效，直接失败。
-          n_exec=$(find "$BUILD_ROOT/openwrt/files/etc/init.d" -type f -perm -u+x | wc -l)
-          [ "$n_exec" -ge 1 ] || { echo "::error::files/etc/init.d 下没有可执行脚本，rootfs 脚本不会运行"; exit 1; }
-          echo "custom rootfs files: $(find "$GITHUB_WORKSPACE/files" -type f | wc -l) 个，init.d 可执行 $n_exec 个"
+          DEST="$BUILD_ROOT/openwrt/files"
+          cp -a "$GITHUB_WORKSPACE/files" "$DEST"
+          # 权限责任全部在本步骤，仓库里存的是 100644 还是 100755 都不影响：
+          # 网页上传一律 100644，本地 core.fileMode=false 也会丢 +x。
+          # 规则固定：目录 0755 / 普通文件 0644 / 可执行脚本 0755。
+          # init.d 丢 +x 就永不执行 -> tyfza1-factory 不跑 -> 校准文件不生成
+          # -> 驱动 request_firmware -2 -> 无线全无（2026-11-14 真机定位）。
+          find "$DEST" -type d -exec chmod 0755 {} +
+          find "$DEST" -type f -exec chmod 0644 {} +
+          find "$DEST" -type f \
+               \( -path '*/etc/init.d/*' -o -path '*/etc/uci-defaults/*' -o -name '*.sh' \) \
+               -exec chmod 0755 {} +
+          # 断言：按规则应当可执行的文件必须真的 +x，否则直接失败。
+          n_exec=0
+          while IFS= read -r f; do
+            n_exec=$((n_exec + 1))
+            [ -x "$f" ] || { echo "::error::NOT_EXECUTABLE: $f"; exit 1; }
+          done < <(find "$DEST" -type f \
+               \( -path '*/etc/init.d/*' -o -path '*/etc/uci-defaults/*' -o -name '*.sh' \))
+          echo "ROOTFS_PERM_OK=True dirs=0755 files=0644 exec=0755 total=$(find "$DEST" -type f | wc -l) exec_files=$n_exec"
 
       - name: Load config & run diy-part2.sh (defaults + assertions)
         working-directory: ${{ env.BUILD_ROOT }}/openwrt
@@ -448,7 +455,8 @@ jobs:
           bad_perm = []
           for f in files:
               rel = str(f.relative_to(assets))
-              if not rel.startswith(("etc/init.d/", "etc/uci-defaults/")):
+              # 与 Apply 步骤的规则保持一致：init.d / uci-defaults / 任意 *.sh
+              if not (rel.startswith(("etc/init.d/", "etc/uci-defaults/")) or rel.endswith(".sh")):
                   continue
               tgt = root / rel
               # 用权限位判断（CI 是 Linux；用 os.access 在 root 下对 644 也会返回

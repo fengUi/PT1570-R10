@@ -219,15 +219,34 @@ grep -q 'verify-fit-boot.py' "$WF" \
 fi
 
 # ---------------------------------------------------------------
-sec "5b. 打包链（改名后的路径 / rootfs 脚本执行权限）"
+sec "5b. 打包链（改名后的路径 / rootfs 权限归一）"
 if [ -n "$WF" ] && [ -f "$WF" ]; then
-  # init.d 脚本必须补 +x：Git 不保存 Unix mode，网页上传一律 100644，
-  # 丢了 +x 的 init 脚本首启根本不执行 -> 校准文件不生成 -> 无线全无（真机定位）。
-  grep -q 'files/etc/init.d' "$WF" \
-    && ok "workflow 给 files/etc/init.d 补执行权限" \
-    || bad "workflow 未 chmod files/etc/init.d（校准脚本不跑，无线全无）"
+  # 权限位全部由 workflow 在拷贝后归一化，仓库里存 100644 还是 100755 都不看。
+  # preflight 因此只验证两件事：归一化机制在位、脚本内容正确，不查任何 mode。
+  STEP=$(awk '/- name: Apply custom rootfs files/{f=1;next} f&&/^      - name:/{exit} f' "$WF")
+  if [ -n "$STEP" ]; then
+    grep -q -- '-exec chmod 0755' <<<"$STEP" \
+      && grep -q -- '-exec chmod 0644' <<<"$STEP" \
+      && grep -q 'etc/uci-defaults' <<<"$STEP" \
+      && ok "workflow 拷贝后统一 chmod（目录 0755 / 文件 0644 / 脚本 0755）" \
+      || bad "workflow 权限归一化不完整（仍隐含依赖仓库 mode）"
+    grep -q 'ROOTFS_PERM_OK' <<<"$STEP" \
+      && ok "权限归一化断言在位（不依赖仓库 mode）" || bad "缺 ROOTFS_PERM_OK 断言"
+  else
+    bad "找不到 Apply custom rootfs files 步骤"
+  fi
   grep -q 'ROOTFS_EXEC_OK' "$WF" \
-    && ok "镜像内脚本权限断言在位" || bad "缺 ROOTFS_EXEC_OK 权限断言"
+    && ok "镜像内脚本可执行断言在位" || bad "缺 ROOTFS_EXEC_OK 权限断言"
+
+  # 脚本内容校验（与权限位无关）：shebang + busybox ash 语法。
+  sbad=0; n_scripts=0
+  while IFS= read -r f; do
+    n_scripts=$((n_scripts + 1))
+    head -n1 "$f" | grep -q '^#!/bin/sh' || { bad "$f shebang 不是 #!/bin/sh"; sbad=1; }
+    sh -n "$f" 2>/dev/null || { bad "$f 语法错误"; sbad=1; }
+  done < <(find files/etc/init.d files/etc/uci-defaults -type f | sort)
+  [ "$sbad" = 0 ] && ok "rootfs 脚本内容校验通过（$n_scripts 个，只看 shebang/语法）"
+
   # Stamp 会把 -squashfs-sysupgrade 与 .itb 之间插入时间戳，
   # 单固件 artifact 的 glob 必须以 * 收尾，写死 .itb 会永远匹配不到。
   grep -q 'squashfs-sysupgrade\*\.itb' "$WF" \
@@ -537,8 +556,6 @@ grep -q 'factory_fallback ' files/etc/init.d/tyfza1-factory \
   && grep -q 'flash-calibration.factory-fallback.bin' files/etc/init.d/tyfza1-factory \
   && ok "tyfza1-factory 兜底逻辑在位（factory 卷空时不至于无线全灭）" \
   || bad "tyfza1-factory 缺 factory_fallback 兜底逻辑"
-sh -n files/etc/init.d/tyfza1-factory \
-  && ok "tyfza1-factory 语法检查通过" || bad "tyfza1-factory 语法错误"
 
 # ---------------------------------------------------------------
 sec "8. 源码树注入深度校验（可选，WRT=源码树时执行）"
