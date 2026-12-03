@@ -42,6 +42,17 @@ ASSETS="${ASSETS:-$GITHUB_WORKSPACE}"
 # ---- 机型选择：来自 workflow_dispatch 的 target_model 输入 ----
 # 只编所选机型；其余机型在下面第 5 节统一关闭。
 ALL_DEVICES="youhua_pt1570_r10 tianyi_tyfza1_2p5g tianyi_tyfza1_4ge youhua_pt1500_h10_2p5g"
+# defconfig 容易丢弃的包：先重新断言，硬断言阶段再复核同一份清单。
+CORE_PKGS="rtl9617c-pon-control luci-app-rtl9617c-pon luci-app-rtl9617c-qos-v2 \
+           kmod-rtl-ax-ap luci-ssl uhttpd fitblk tailscale \
+           luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
+           luci-app-samba4 samba4-server vsftpd \
+           luci-app-upnp miniupnpd-nftables luci-app-wol \
+           luci-theme-fluent luci-i18n-fluent-zh-cn"
+# 只在硬断言阶段复核的包（不参与重新断言，避免掩盖 defconfig 的丢包问题）。
+EXTRA_PKGS="luci-theme-argon luci-i18n-argon-config-zh-cn \
+            kmod-fs-ext4 kmod-fs-vfat kmod-nls-utf8 kmod-usb-storage \
+            kmod-usb-storage-uas wpad-mesh-openssl"
 # 去掉可能混进来的 CR / 首尾空白（2026-11-30 首跑教训：这类不可见字符会让
 # 下面的白名单 case 仍然命中、精确比较却全部失配，最后表现成"启用了 0 个机型"）。
 PROFILE="$(printf '%s' "${TARGET_MODEL:-youhua_pt1570_r10}" \
@@ -307,12 +318,7 @@ if ! grep -q '^CONFIG_TARGET_rtl9617c=y$' .config \
   } >> .config
   make defconfig
 fi
-for sym in rtl9617c-pon-control luci-app-rtl9617c-pon luci-app-rtl9617c-qos-v2 \
-           kmod-rtl-ax-ap luci-ssl uhttpd fitblk tailscale \
-           luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
-           luci-app-samba4 samba4-server vsftpd \
-           luci-app-upnp miniupnpd-nftables luci-app-wol \
-           luci-theme-fluent luci-i18n-fluent-zh-cn; do
+for sym in $CORE_PKGS; do
   if ! grep -q "^CONFIG_PACKAGE_${sym}=y$" .config; then
     sed -i "/^# CONFIG_PACKAGE_${sym} is not set$/d; /^CONFIG_PACKAGE_${sym}=/d" .config
     echo "CONFIG_PACKAGE_${sym}=y" >> .config
@@ -364,15 +370,7 @@ else
     || fail "未勾 build_initramfs，但 initramfs 仍被启用（会多编一次内核）"
   echo "  OK   initramfs-recovery 已关闭"
 fi
-for sym in rtl9617c-pon-control luci-app-rtl9617c-pon luci-app-rtl9617c-qos-v2 \
-           kmod-rtl-ax-ap luci-ssl uhttpd fitblk tailscale \
-           luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
-           luci-app-samba4 samba4-server vsftpd \
-           luci-app-upnp miniupnpd-nftables luci-app-wol \
-           luci-theme-fluent luci-i18n-fluent-zh-cn \
-           luci-theme-argon luci-i18n-argon-config-zh-cn \
-           kmod-fs-ext4 kmod-fs-vfat kmod-nls-utf8 kmod-usb-storage \
-           kmod-usb-storage-uas wpad-mesh-openssl; do
+for sym in $CORE_PKGS $EXTRA_PKGS; do
   grep -q "^CONFIG_PACKAGE_${sym}=y$" .config \
     || fail "$sym 在两次 defconfig 后被丢弃"
   echo "  OK   $sym"

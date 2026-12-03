@@ -19,8 +19,8 @@
 #
 # 旧上游是"双 PE core"架构，参考是单 PE1 引擎，两者接口不兼容，必须整套替换。
 # 2026-11-30 切到 crysister/rtl9617c-immortalwrt 后，新树默认没有这个驱动：
-#   apply-board.sh 已先注入 901/902 内核 patch、modules.mk、tyfza1 LED 与
-#   compat.c（把旧 NI helper 映射到新的 rtl9617c_ni_fe_setup_tc）。
+#   apply-board.sh 已先注入 901/902 内核 patch、modules.mk、tyfza1 LED；
+#   上游 rtl9617c-wifi.c 原生导出本驱动所需的 NI WiFi 符号，无需 compat.c。
 # 本脚本只负责把已验证的驱动源码覆盖进 files-6.18/.../rtl_ax_ap，必须在
 # 任何 make 之前执行（workflow 的 diy-part1 步骤满足）。
 set -euo pipefail

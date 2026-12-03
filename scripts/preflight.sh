@@ -465,11 +465,6 @@ grep -q '284' "$INIT" \
 ! grep -qE 'bs=4096|count=[0-9]{2,}' "$INIT" \
   || { grep -qE 'count=1 ' "$INIT" && ok "整块提取方式正确" \
        || bad "init 脚本提取方式异常（4096 直写会 -EINVAL）"; }
-grep -q '4096' scripts/patch-upstream.sh && {
-  grep -qE '4096.*(284|= *284|-> 284)|284.*4096' scripts/patch-upstream.sh \
-    && ok "patch-upstream 将包内 4096 改 284" || bad "patch-upstream 无 284 修补逻辑"
-} || ok "patch-upstream 不含 4096（无需修补）"
-
 # ---------------------------------------------------------------
 sec "7b. R10 端口命名与面板灯（2026-11-14 真机逐口验证的接线修正）"
 if grep -q 'label = "lan4"' board/dts/rtl9617c-pt1570-r10.dts \
@@ -478,9 +473,6 @@ if grep -q 'label = "lan4"' board/dts/rtl9617c-pt1570-r10.dts \
 else
   bad "R10 DTS 缺反序端口 label（新上游没有 xram.c，必须在 DTS 中命名）"
 fi
-grep -q '新树无 rtl9617c-xram.c' scripts/patch-upstream.sh \
-  && ok "patch-upstream 对新树跳过 xram 补丁" \
-  || bad "patch-upstream 仍硬依赖旧 rtl9617c-xram.c"
 test -f files/etc/uci-defaults/96-pt1570-r10-leds \
   && ok "R10 面板灯纠正脚本在位" || bad "缺 96-pt1570-r10-leds"
 WAN_SCRIPT=files/etc/uci-defaults/95-pt1570-wan-default

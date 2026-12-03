@@ -57,7 +57,6 @@
 │   └── youhua_pt1570-r10.config     # 机型无关的基础包集合（机型由 target_model 决定）
 ├── files/                           # 原样覆盖进 rootfs
 │   ├── etc/init.d/tyfza1-factory            # factory 校准提取（必须精确 284 字节）
-│   ├── etc/init.d/97-wifi-roaming            # 原厂 11k/v 自愈脚本（随包保留，未 enable，不开机执行）
 │   ├── etc/uci-defaults/92-tyfza1-wifi-default     # 原厂 SSID + WPA2-PSK（首启生成）
 │   ├── etc/uci-defaults/92-tyfza1-wireless-country # 原厂 country=CN
 │   ├── etc/uci-defaults/95-pt1570-wan-default  # 默认 WAN：pon0 + DHCP（取消 VLAN 1101）+ PON FE
@@ -73,11 +72,11 @@
 │   ├── devices/tyfza1-4ge.mk.inc    # 4GE 的 Device 定义片段
 │   ├── kernel/                      # 新上游缺失的内核适配层：901/902/903 patch、tyfza1 LED、
 │   │                                # rtl9617c-wifi.h（上游存在时只合并宏）、tyfza1-led.h、modules.mk
-│   └── wifi/rtl_ax_ap/              # 已真机验证的驱动全套（PE IRAM revert；不编 compat.o）
+│   └── wifi/rtl_ax_ap/              # 已真机验证的驱动全套（PE IRAM revert；已移除 compat.c）
 ├── scripts/
 │   ├── apply-board.sh               # 注入 DTS + Device + board.d case + 内核适配层
 │   ├── overlay-wifi-driver.sh       # 整套替换驱动（含 pe-tx-code.h md5 强校验）
-│   ├── patch-upstream.sh            # 上游修补：fitblk 上限 / 新树跳过 factory 与 xram 补丁
+│   ├── patch-upstream.sh            # 上游修补：WiFi 固件校验 + fitblk 上限（旧树 factory/xram 代码已删）
 │   ├── preflight.sh                 # 静态自检，编译前跑，任何 FAIL 立即终止
 │   ├── verify-rf-tables.py          # 70 张表逐字段模拟驱动解析器
 │   └── verify-fit-boot.py           # 产物 FIT 结构 + bootargs 可启动性校验

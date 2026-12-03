@@ -4,119 +4,27 @@
 # 用法：
 #   ASSETS=<资产目录> WRT=<源码树> bash scripts/patch-upstream.sh
 #
-# 2026-11-30 适配 crysister/rtl9617c-immortalwrt：
-#   - pon 包改名为 rtl9617c-pon-control，且不再带 tyfza1-factory；
-#     包内修补整段跳过，权威副本由 files/etc/init.d/tyfza1-factory 注入。
-#   - 新树 generic/pending-6.18 的 fitblk 补丁是带 refcount 的新版，
-#     kfree(fit) 有三处，必须全部改成 kvfree。
-#   - 新树没有 rtl9617c-xram.c；R10 端口命名改由 DTS label 直接给出。
-#
-# 修三件事（旧树语义，新树按上面的差异适配）：
-#   1. package/tyfza1-pon-control/files/tyfza1-factory 的 factory_blob() 参数错位：
-#      函数签名是 factory_blob <offset> <size> <dest>，但结尾写的是
-#        mv "$tmp" "$2"
-#      $2 是「长度」而不是目标路径，于是临时文件被 mv 成当前目录下名为 4096 的文件，
-#      目标目录永远是空的 → /lib/firmware 下 flash-calibration.bin / bosa-calibration.bin /
-#      a2h.bin 全是悬空软链接，WiFi 校准与 BOSA 校准拿不到数据。
-#      修法：mkdir -p 目标目录 + mv "$tmp" "$3"。
-#   2. 校验 rootfs overlay 里的 WiFi AP 固件齐全（上游没有任何包安装它们，
-#      只能由 files/lib/firmware/realtek/tyfza1/ 提供）。
-#   3. 放开 generic/510 fitblk 的 4 MiB FIT 上限（改 16384 页 + kvmalloc），
+# 当前只做两件新上游仍然需要的事：
+#   1. 校验 files/ 里的 WiFi AP 固件齐全（上游没有任何包安装它们，
+#      缺一个驱动就 request_firmware -2 直接失败）。
+#   2. 放开 generic/510 fitblk 的 4 MiB FIT 上限（改 16384 页 + kvmalloc），
 #      否则 /dev/fit0 建不出来，刷入态启动直接灯全灭。
+#
+# 旧树专用的 tyfza1-factory 包内修补与 rtl9617c-xram.c 端口映射已在
+# 2026-11-30 切到 crysister/rtl9617c-immortalwrt 时失效并移除：
+#   - pon 包改名 rtl9617c-pon-control，不再自带 tyfza1-factory；
+#     权威副本由 files/etc/init.d/tyfza1-factory 注入（已含 284 字节修复）。
+#   - 新树没有 rtl9617c-xram.c，R10 端口命名改由 DTS label 直接给出。
 
 set -euo pipefail
 
 ASSETS="${ASSETS:-$(cd "$(dirname "$0")/.." && pwd)}"
 WRT="${WRT:-$ASSETS/wrt}"
-FACTORY="$WRT/package/tyfza1-pon-control/files/tyfza1-factory"
 FW_DIR="$ASSETS/files/lib/firmware/realtek/tyfza1"
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
-# ---------- 1. tyfza1-factory: factory_blob 目标参数 ----------
-if [ ! -f "$FACTORY" ]; then
-  echo "新上游无 $FACTORY（pon 包改名/重构），跳过包内修补；"
-  echo "使用 files/etc/init.d/tyfza1-factory（已含 284 字节修复与兜底）作为权威副本"
-else
-if grep -q 'mv "\$tmp" "\$2"' "$FACTORY"; then
-  python3 - "$FACTORY" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-text = p.read_text(encoding='utf-8')
-old = '\t\tmv "$tmp" "$2"'
-new = '\t\tmkdir -p "${3%/*}"\n\t\tmv "$tmp" "$3"'
-if old not in text:
-    raise SystemExit('ERROR: 未找到预期的 mv "$tmp" "$2" 行（缩进不符）')
-p.write_text(text.replace(old, new, 1), encoding='utf-8', newline='\n')
-print('patched tyfza1-factory: factory_blob -> mv "$tmp" "$3"')
-PY
-else
-  echo "tyfza1-factory 已是修好的版本，跳过"
-fi
-
-grep -q 'mv "\$tmp" "\$3"' "$FACTORY" \
-  || fail 'tyfza1-factory 修补失败：没有 mv "$tmp" "$3"'
-
-# ---------- 1b. tyfza1-factory: flash-calibration 只写 284 字节 ----------
-# 2026-11-13 真机联机实测：驱动 board-cal.h 要求
-#   fw->size == sizeof(struct rtl_ax_board_cal) == 284（TYFC0003 容器）
-# 大小不符直接 -EINVAL，两张卡 probe 全挂、无 phy0/phy1、无线全无。
-# 上游写整块 4096 字节（结构体后全是 0xFF），必须改成 284。
-# 保险起见包脚本与 files/ 覆盖副本都修（本脚本只改包内原件；
-# files/etc/init.d/tyfza1-factory 是我们的权威覆盖副本，仓库里已是 284）。
-if grep -q '0x2000)) 4096' "$FACTORY"; then
-  python3 - "$FACTORY" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-text = p.read_text(encoding='utf-8')
-old5 = 'factory_blob $((0x2000)) 4096 "$runtime/tyfza1/rtl8852ce/flash-calibration.bin"'
-old2 = 'factory_blob $((0x3000)) 4096 "$runtime/tyfza1/rtl8192xbe/flash-calibration.bin"'
-new5 = 'factory_blob $((0x2000)) 284 "$runtime/tyfza1/rtl8852ce/flash-calibration.bin"'
-new2 = 'factory_blob $((0x3000)) 284 "$runtime/tyfza1/rtl8192xbe/flash-calibration.bin"'
-if old5 not in text or old2 not in text:
-    raise SystemExit('ERROR: 未找到 4096 的 flash-calibration factory_blob 行')
-text = text.replace(old5, new5, 1).replace(old2, new2, 1)
-p.write_text(text, encoding='utf-8', newline='\n')
-print('patched tyfza1-factory: flash-calibration 4096 -> 284')
-PY
-else
-  echo "tyfza1-factory flash-calibration 已是 284 字节版本，跳过"
-fi
-grep -q '0x2000)) 284' "$FACTORY" \
-  || fail 'tyfza1-factory 修补失败：flash-calibration 没改成 284 字节'
-! grep -q 'mv "\$tmp" "\$2"' "$FACTORY" \
-  || fail 'tyfza1-factory 仍残留 mv "$tmp" "$2"'
-
-# 空块（R10 的 0x4000 bosa / 0x5000 a2h 区域整段 0xFF）会静默跳过，
-# 加一条 logger 便于真机排查「校准软链接悬空」这类问题。
-if ! grep -q 'is empty, skipped' "$FACTORY"; then
-  python3 - "$FACTORY" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-text = p.read_text(encoding='utf-8')
-old = '\t\tchmod 0644 "$tmp"\n'
-assert old in text, 'chmod line not found'
-text = text.replace(old, '', 1)   # 让 chmod 只作用于成功分支后的临时文件
-old_else = '\telse\n\t\trm -f "$tmp"\n\t\treturn 1\n'
-new_else = '\telse\n\t\tlogger -t tyfza1-factory "$3 is empty, skipped"\n\t\trm -f "$tmp"\n\t\treturn 1\n'
-assert old_else in text, 'else branch not found'
-text = text.replace(old_else, new_else, 1)
-text = text.replace('\t\tmv "$tmp" "$3"\n', '\t\tchmod 0644 "$tmp"\n\t\tmv "$tmp" "$3"\n', 1)
-p.write_text(text, encoding='utf-8', newline='\n')
-print('patched tyfza1-factory: log skipped blobs')
-PY
-fi
-grep -q 'is empty, skipped' "$FACTORY" \
-  || fail 'tyfza1-factory 缺少跳过日志'
-
-# 修好后 factory_blob 必须是 284 字节调用（两条卡各一处），避免上游再次改动后静默错位
-grep -q 'factory_blob \$((0x2000)) 284' "$FACTORY" \
-  || fail 'factory_blob 8852ce 调用点与预期不符（上游改动？）'
-grep -q 'factory_blob \$((0x3000)) 284' "$FACTORY" \
-  || fail 'factory_blob 8192xbe 调用点与预期不符（上游改动？）'
-fi
-
-# ---------- 2. WiFi AP 固件齐全性 ----------
+# ---------- 1. WiFi AP 固件齐全性 ----------
 # 上游没有任何包提供这些 bin，缺一个驱动就 request_firmware -2 直接失败。
 EXPECTED="
 rtl8852c-u1-ap.bin 406448
@@ -145,7 +53,7 @@ EOF
 extra=$(find "$FW_DIR" -maxdepth 1 -type f -name '*.bin' | wc -l)
 [ "$extra" = 7 ] || fail "WiFi 固件目录里有 $extra 个 .bin，期望 7 个（多余文件需确认用途）"
 
-# ---------- 3. fitblk：解除 4MiB FIT 上限（刷入态起不来的根因） ----------
+# ---------- 2. fitblk：解除 4MiB FIT 上限（刷入态起不来的根因） ----------
 #
 # target/linux/generic/pending-6.18/510-block-add-uImage.FIT-subimage-block-driver.patch
 # 里写着（注意 FIT_MAX_PAGES 与数值之间是两个 TAB，不是空格）：
@@ -243,36 +151,4 @@ grep -q '#include <linux/vmalloc.h>' "$FITBLK_PATCH" \
 echo "FITBLK_LIMIT_OK=True (16384 pages = 64 MiB, kvmalloc)"
 fi
 
-echo "patch-upstream OK: factory_blob 已修，WiFi 固件 7/7 校验通过，fitblk 上限已放开"
-
-# ---------- 4. R10 端口命名：新上游由 DTS label 决定 ----------
-# 旧 lyq1996 树的 rtl9617c-xram.c 把 NI port 按 2.5G 板写死，需要运行时
-# index = 4 - port 补丁；新 immortalwrt 的 rtl9617c-ni 驱动直接读取 DTS
-# ethernet-ports/port@N 的 label，所以把反序接线写进我们注入的 R10 DTS 即可。
-XRAM="$WRT/target/linux/rtl9617c/files-6.18/drivers/net/ethernet/realtek/rtl9617c-xram.c"
-if [ -f "$XRAM" ]; then
-  echo "旧树仍有 $XRAM，检查 R10 命名补丁是否已存在"
-  if ! grep -q 'of_machine_is_compatible("youhua,pt1570-r10")' "$XRAM"; then
-    python3 - "$XRAM" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1]); text = p.read_text(encoding='utf-8')
-anchor = '\tswitch (port) {\n\tcase 0:\n\t\tindex = 0;'
-if text.count(anchor) != 1:
-    raise SystemExit('ERROR: xram.c 端口命名 switch 锚点出现 %d 次（期望 1）' % text.count(anchor))
-patch = ('\tif (of_machine_is_compatible("youhua,pt1570-r10")) {\n'
-         '\t\tindex = 4 - port;\n'
-         '\t} else\n')
-text = text.replace(anchor, patch + anchor, 1)
-p.write_text(text, encoding='utf-8', newline='\n')
-print('patched rtl9617c-xram (legacy tree): index = 4 - port')
-PY
-  fi
-  grep -q 'index = 4 - port;' "$XRAM" || fail 'xram R10 命名映射缺失'
-else
-  echo "新树无 rtl9617c-xram.c，端口命名交给 R10 DTS label"
-fi
-R10_DTS="$WRT/target/linux/rtl9617c/dts/rtl9617c-pt1570-r10.dts"
-grep -q 'label = "lan1"' "$R10_DTS" \
-  && grep -q 'label = "lan4"' "$R10_DTS" \
-  || fail "R10 DTS 缺 lan1/lan4 端口 label（apply-board.sh 未注入？）"
-echo "PORT_NAMING_OK=True (DTS label: NI port0=LAN4 .. port3=LAN1)"
+echo "patch-upstream OK: WiFi 固件 7/7 校验通过，fitblk 上限已放开"

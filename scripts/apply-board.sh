@@ -274,8 +274,9 @@ PY
 cp -v "$ASSETS/board/kernel/modules.mk" "$WRT/target/linux/rtl9617c/modules.mk"
 cp -a "$ASSETS/board/wifi/rtl_ax_ap/." \
       "$WF/drivers/net/wireless/realtek/rtl_ax_ap/"
-# 上游 master 自带 rtl9617c-wifi.c 提供 NI WiFi API；compat.c 不再编入，
-# 也从注入树里删掉，避免残留源文件被误编造成重复导出。
+# 上游 master 自带 rtl9617c-wifi.c 提供 NI WiFi API，本仓库驱动资产已移除
+# compat.c；同时清掉上游独有的 pe-core.c（参考版是单 PE1 引擎，不编它）。
+# 两个 rm 都保留：本地已注入过的旧树可能残留 compat.c，不清会留着死代码。
 rm -f "$WF/drivers/net/wireless/realtek/rtl_ax_ap/pe-core.c" \
       "$WF/drivers/net/wireless/realtek/rtl_ax_ap/compat.c"
 
