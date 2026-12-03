@@ -242,11 +242,42 @@ for p in 901-pt1570-native-radio.patch 902-pt1570-native-leds.patch \
 done
 cp -v "$ASSETS/board/kernel/leds-tyfza1.c" "$WF/drivers/leds/leds-tyfza1.c"
 cp -v "$ASSETS/board/kernel/tyfza1-led.h" "$WF/include/linux/tyfza1-led.h"
-cp -v "$ASSETS/board/kernel/rtl9617c-wifi.h" "$WF/include/linux/rtl9617c-wifi.h"
+# 上游 master 已自带完整的 rtl9617c-wifi.h（含 ni_wifi_endpoint /
+# wifi_radio_info 结构体及 rtl9617c_wifi_* 原型）。直接覆盖会把结构体
+# 抹掉，ni_qm.c 会报 "undefined type"；所以只在头文件缺失时落整份
+# fallback，存在时只补 rtl_ax_ap 私有宏，保留上游定义。
+python3 - "$ASSETS/board/kernel/rtl9617c-wifi.h" \
+          "$WF/include/linux/rtl9617c-wifi.h" <<'PY'
+import pathlib, re, sys
+
+src_path, dst_path = map(pathlib.Path, sys.argv[1:3])
+src = src_path.read_text(encoding='utf-8')
+if not dst_path.exists():
+    dst_path.write_text(src, encoding='utf-8')
+    print('rtl9617c-wifi.h: upstream header absent, installed fallback')
+else:
+    text = dst_path.read_text(encoding='utf-8')
+    additions = []
+    for line in src.splitlines():
+        m = re.match(r'^#define\s+(RTL9617C_WIFI_(?:BUFFERS|BID_START))\b', line)
+        if m and not re.search(r'^#define\s+%s\b' % m.group(1), text, re.M):
+            additions.append(line)
+    if additions:
+        marker = '#define RTL9617C_WIFI_H\n'
+        if marker in text:
+            text = text.replace(marker, marker + '\n'.join(additions) + '\n', 1)
+        else:
+            text = text.rstrip('\n') + '\n' + '\n'.join(additions) + '\n'
+        dst_path.write_text(text, encoding='utf-8')
+    print('rtl9617c-wifi.h: upstream header kept, merged %d macro(s)' % len(additions))
+PY
 cp -v "$ASSETS/board/kernel/modules.mk" "$WRT/target/linux/rtl9617c/modules.mk"
 cp -a "$ASSETS/board/wifi/rtl_ax_ap/." \
       "$WF/drivers/net/wireless/realtek/rtl_ax_ap/"
-rm -f "$WF/drivers/net/wireless/realtek/rtl_ax_ap/pe-core.c"
+# 上游 master 自带 rtl9617c-wifi.c 提供 NI WiFi API；compat.c 不再编入，
+# 也从注入树里删掉，避免残留源文件被误编造成重复导出。
+rm -f "$WF/drivers/net/wireless/realtek/rtl_ax_ap/pe-core.c" \
+      "$WF/drivers/net/wireless/realtek/rtl_ax_ap/compat.c"
 
 # 新 target config-6.18 没有 WiFi / 自定义 LED 符号，显式落进来（幂等）。
 # 注意：CONFIG_CFG80211=m / CONFIG_MAC80211=m 会把 net/wireless/Kconfig 与
@@ -352,7 +383,9 @@ test -f "$KPATCH/901-pt1570-native-radio.patch" \
   && grep -q 'ieee80211_rx_shortcut_sync' "$KPATCH/903-mac80211-rx-shortcut-state.patch" \
   && grep -q 'ieee80211_rx_shortcut_account' "$KPATCH/903-mac80211-rx-shortcut-state.patch" \
   && test -f "$WF/drivers/leds/leds-tyfza1.c" \
-  && test -f "$WF/drivers/net/wireless/realtek/rtl_ax_ap/compat.c" \
+  && test -f "$WF/include/linux/rtl9617c-wifi.h" \
+  && test -f "$WF/drivers/net/wireless/realtek/rtl_ax_ap/rx.c" \
+  && ! grep -qE '^rtl_ax_ap-y[[:space:]]*.*compat\.o' "$WF/drivers/net/wireless/realtek/rtl_ax_ap/Makefile" \
   || fail "内核适配层注入不完整（901/902/903 patch 或 rtl_ax_ap 资产缺失）"
 
 # ---- 6/6. DTS 基线校验（新上游是 rtk-taurus.dtsi，不再是 tyfza1.dtsi）----
@@ -372,4 +405,4 @@ done
 grep -q 'label = "lan4"' "$DTS_DIR/rtl9617c-pt1570-r10.dts" \
   && grep -q 'label = "lan1"' "$DTS_DIR/rtl9617c-pt1570-r10.dts" \
   || fail "R10 DTS 缺面板丝印端口命名"
-echo "apply-board OK: status=$STATUS boards=R10+4GE wifi=rtl_ax_ap(compat) leds=tyfza1"
+echo "apply-board OK: status=$STATUS boards=R10+4GE wifi=rtl_ax_ap(upstream-ni-api) leds=tyfza1"

@@ -31,7 +31,6 @@ for f in diy-part1.sh diy-part2.sh \
          board/kernel/903-mac80211-rx-shortcut-state.patch \
          board/kernel/leds-tyfza1.c board/kernel/tyfza1-led.h \
          board/kernel/rtl9617c-wifi.h board/kernel/modules.mk \
-         board/wifi/rtl_ax_ap/compat.c \
          files/etc/uci-defaults/95-pt1570-wan-default \
          files/etc/uci-defaults/96-pt1570-r10-leds \
          files/etc/uci-defaults/97-pt1570-r10-wifi24 \
@@ -413,14 +412,19 @@ if [ -d "$DRV" ]; then
     && ok "TSSI 缺表降级分支在位" || bad "TSSI 降级分支缺失（缺表会导致 probe 失败）"
   ! grep -q 'pe-core\.o' "$DRV/Makefile" \
     && ok "Makefile 无 pe-core.o 残留" || bad "Makefile 仍引用 pe-core.o"
-  grep -q 'compat\.o' "$DRV/Makefile" \
-    && test -f "$DRV/compat.c" \
-    && ok "新上游 NI 接口兼容层已接入（rtl9617c-wifi_*）" \
-    || bad "缺 compat.c / Makefile 未编 compat.o（新 upstream 下驱动会 undefined symbol）"
+  ! grep -qE '^rtl_ax_ap-y[[:space:]]*.*compat\.o' "$DRV/Makefile" \
+    && ok "Makefile 不编 compat.o（上游 rtl9617c-wifi.c 已原生导出 NI WiFi API）" \
+    || bad "Makefile 仍编 compat.o（与上游 rtl_wifi_* 重复导出）"
+  grep -q 'RTL9617C_WIFI' "$DRV/Kconfig" \
+    && ok "Kconfig 依赖 RTL9617C_WIFI（上游提供 NI WiFi API）" \
+    || bad "Kconfig 缺 RTL9617C_WIFI 依赖（会 undefined symbol）"
   grep -q 'ARCH_REALTEK_TAURUS' "$DRV/Kconfig" \
     && grep -q 'RTL9617C_NI' "$DRV/Kconfig" \
     && ok "Kconfig 已改用新上游 SoC/NI 符号" \
     || bad "Kconfig 仍依赖旧 ARCH_RTL9617C / RTL9617C_XRAM_ETH"
+  grep -q 'upstream header kept' scripts/apply-board.sh \
+    && ok "rtl9617c-wifi.h 采用保留上游的合并注入" \
+    || bad "apply-board.sh 仍在直接覆盖 rtl9617c-wifi.h（会抹掉 wifi_radio_info）"
   for f in board/kernel/901-pt1570-native-radio.patch \
            board/kernel/902-pt1570-native-leds.patch \
            board/kernel/903-mac80211-rx-shortcut-state.patch \
@@ -562,6 +566,11 @@ if [ -n "${WRT:-}" ] && [ -d "$WRT/target/linux/rtl9617c" ]; then
     && ok "UIMAGE_FIT_BLK=y" || bad "缺 UIMAGE_FIT_BLK（root=/dev/fit0 挂不上）"
   grep -q '^CONFIG_MTD_ROOTFS_ROOT_DEV=y$' "$WRT/target/linux/generic/config-6.18" \
     && ok "MTD_ROOTFS_ROOT_DEV=y" || bad "缺 MTD_ROOTFS_ROOT_DEV"
+  _wh="$WRT/target/linux/rtl9617c/files-6.18/include/linux/rtl9617c-wifi.h"
+  grep -q '^#define RTL9617C_WIFI_BUFFERS' "$_wh" \
+    && grep -q '^#define RTL9617C_WIFI_BID_START' "$_wh" \
+    && ok "WRT rtl9617c-wifi.h 已保留上游并补入 rtl_ax_ap 私有宏" \
+    || bad "WRT rtl9617c-wifi.h 缺 rtl_ax_ap 私有宏（ni-test.h 会编译失败）"
 else
   echo "  SKIP 未指定 WRT（CI 中 workflow 会校验同样内容）"
 fi

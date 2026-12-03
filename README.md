@@ -69,8 +69,8 @@
 │   ├── devices/pt1570-r10.mk.inc    # image/Makefile 的 Device 定义片段
 │   ├── devices/tyfza1-4ge.mk.inc    # 4GE 的 Device 定义片段
 │   ├── kernel/                      # 新上游缺失的内核适配层：901/902/903 patch、tyfza1 LED、
-│   │                                # rtl9617c-wifi.h、tyfza1-led.h、modules.mk
-│   └── wifi/rtl_ax_ap/              # 已真机验证的驱动全套（PE IRAM revert）+ compat.c
+│   │                                # rtl9617c-wifi.h（上游存在时只合并宏）、tyfza1-led.h、modules.mk
+│   └── wifi/rtl_ax_ap/              # 已真机验证的驱动全套（PE IRAM revert；不编 compat.o）
 ├── scripts/
 │   ├── apply-board.sh               # 注入 DTS + Device + board.d case + 内核适配层
 │   ├── overlay-wifi-driver.sh       # 整套替换驱动（含 pe-tx-code.h md5 强校验）

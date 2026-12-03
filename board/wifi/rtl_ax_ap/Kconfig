@@ -6,7 +6,9 @@ config RTL_AX_AP
 	#   RTL9617C_XRAM_ETH -> RTL9617C_NI
 	# LEDS_TYFZA1 is injected by 902-pt1570-native-leds.patch and must be =y,
 	# otherwise tyfza1_led_register() (used by pci.c) is undefined.
-	depends on PCI && ARCH_REALTEK_TAURUS && MAC80211 && RTL9617C_NI && LEDS_TYFZA1
+	# 上游 master 的 rtl9617c-wifi.c 提供本驱动依赖的 rtl9617c_wifi_*
+	# /rtl_wifi_* 符号；关掉它会得到 undefined symbol。
+	depends on PCI && ARCH_REALTEK_TAURUS && MAC80211 && RTL9617C_NI && LEDS_TYFZA1 && RTL9617C_WIFI
 	select FW_LOADER
 	select MAC80211_LEDS
 	help
