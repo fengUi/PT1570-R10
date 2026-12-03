@@ -344,18 +344,21 @@ if [ -n "$WF" ] && [ -f "$WF" ]; then
   grep -qF "CONFIG_DEVEL=y\$" diy-part2.sh \
     && ok "DEVEL 在硬断言里被复核" || bad "硬断言缺 DEVEL 复核（DEVEL 被丢则 CCACHE 也废）"
 
-  # 上游锁定 SHA：inputs 默认值与 env 兜底值必须一致，且必须是完整 40 位。
+  # 上游 ref：inputs 默认值与 env 兜底值必须一致。
+  # 默认 master（每次取最新提交），也允许填完整 40 位 SHA 做字节级复现。
   # 回归点：只改一处 -> 界面显一个值、实际编另一个，日志和镜像对不上。
-  ref_input=$(grep -oE "default: '[0-9a-f]{40}'" "$WF" | head -1 | grep -oE "[0-9a-f]{40}")
-  ref_env=$(grep -E "SOURCE_REF:" "$WF" | grep -oE "'[0-9a-f]{40}'" | head -1 | tr -d "'")
+  ref_input=$(grep -oE "default: '[^']+'" "$WF" | head -1 | cut -d"'" -f2)
+  ref_env=$(grep -E "^[[:space:]]*SOURCE_REF:" "$WF" | grep -oE "'[^']+'" | head -1 | cut -d"'" -f2)
   if [ -n "$ref_input" ] && [ "$ref_input" = "$ref_env" ]; then
-    ok "上游锁定 SHA 两处一致（$(echo "$ref_input" | cut -c1-7)…）"
+    ok "上游 ref 两处一致（${ref_input}）"
   else
-    bad "上游锁定 SHA 不一致（input=${ref_input:-空} env=${ref_env:-空}）"
+    bad "上游 ref 不一致（input=${ref_input:-空} env=${ref_env:-空}）"
   fi
-  [ "${#ref_input}" -eq 40 ] \
-    && ok "上游锁定为完整 40 位 SHA（字节级可复现）" \
-    || bad "上游锁定不是完整 40 位 SHA，无法保证可复现"
+  if [ "$ref_input" = "master" ] || echo "$ref_input" | grep -qE '^[0-9a-f]{40}$'; then
+    ok "上游 ref 合法（master 最新提交 或 完整 40 位 SHA）"
+  else
+    bad "上游 ref 既不是 master 也不是完整 40 位 SHA：${ref_input:-空}"
+  fi
 else
   bad "没有 workflow 可检查"
 fi

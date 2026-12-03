@@ -6,8 +6,8 @@
 支持、驱动 overlay、rootfs 默认值和防回归断言；GitHub Actions 在 runner 上克隆上游源码、
 注入定制、编译、校验产物，最后发布到 Release。
 
-- 上游基座（2026-11-30 切换）：`crysister/rtl9617c-immortalwrt`，默认锁定
-  `410d43d9f23fec86c199cdef7513526f251e7c89`（master HEAD，2026-11-29）。
+- 上游基座（2026-11-30 切换）：`crysister/rtl9617c-immortalwrt`，默认跟随
+  `master` HEAD（每次编译取最新提交，不固定某一天）；需要复现时可填 40 位 SHA。
   新上游是 ImmortalWrt + Linux 6.18.64，pon 包改名 `rtl9617c-*`，原生 WiFi 为 rtw89。
 - 产物形态：**FIT ABI + squashfs + UBI**，`root=/dev/fit0`（固件自洽，不依赖 bootloader 注入）
 - 验证状态：**PT1570-R10 在旧上游已真机验证**（启动 / 4×GE / 双频无线 / PPPoE / 面板灯）；
@@ -47,7 +47,7 @@
 
    | 输入 | 默认 | 说明 |
    |---|---|---|
-   | `source_ref` | `410d43d…` | 上游 commit / 分支。默认 = `crysister/rtl9617c-immortalwrt` master @ `410d43d`（2026-11-29）；换 commit 要重新核对适配层（详见 §11） |
+   | `source_ref` | `master` | 上游 commit / 分支。默认取 `crysister/rtl9617c-immortalwrt` 最新 master HEAD；需要复现某次构建时可填 40 位 SHA（详见 §11） |
    | `target_model` | `youhua_pt1570_r10` | **选谁编谁**，只产出所选机型的固件 |
    | `upload_release` | `true` | 发布到固定 tag 的滚动 Release |
    | `prune_release` | `true` | 发布后删除该 Release 里不属于本次产物的旧附件（只留最新一套，见 §5.4） |
@@ -454,20 +454,21 @@ Actions 日志里 `Restore toolchain & host tools cache` 是否显示 `Cache res
 
 ### 上游基座（2026-11-30 起）
 
-`source_ref` 的默认值 `410d43d9f23fec86c199cdef7513526f251e7c89` 对应：
+`source_ref` 默认 `master`，Clone 步骤执行 `git fetch --depth=1 origin "$SOURCE_REF"`
+后 `checkout FETCH_HEAD`，因此每次运行都取上游最新提交，不固定在某一天。
 
 | 项目 | 值 |
 |---|---|
 | 仓库 | `crysister/rtl9617c-immortalwrt` |
-| 分支 | `master`（该时刻 HEAD） |
-| 时间 | 2026-11-29 10:30 UTC |
-| 提交标题 | `rtl9617c: dts: fix TYFZA1 realtek,uni-ports mapping to <4 2 1 0>` |
+| 默认分支 | `master`（每次运行取最新 HEAD） |
 | 基座 | ImmortalWrt + Linux 6.18.64；feeds 含 `crysister/rtl9617c-packages` |
+| 最初适配基线 | `410d43d9f23fec86c199cdef7513526f251e7c89`（2026-11-29，`rtl9617c: dts: fix TYFZA1 realtek,uni-ports mapping to <4 2 1 0>`） |
 
-**为什么用完整 40 位 SHA**：Clone 步骤是 `git fetch --depth=1 origin "$SOURCE_REF"` 后
-`checkout FETCH_HEAD`。写 `master` 会随上游前进而漂移——镜像内容变、缓存 key 失效、
-"上次能跑这次不行"无法复现。写 SHA 才能字节级复现。按 SHA 拉取失败时会回退 `master`
-并打 warning，看到 warning 要重新核对适配层再更新锁定值。
+**默认 master vs 填 SHA**：写 `master` 会跟随上游前进——镜像内容、缓存 key
+（`pt1570-tc-<SOURCE_HASH>-…`）都会随 HEAD 变化，这是预期行为：上游一更新就触发重建，
+避免拿旧工具链编新代码。需要字节级复现某次构建时，在 Run workflow 里填完整 40 位 SHA
+（例如上表的最初适配基线）；拉取失败会直接报错，不再静默回退。换上游提交后如果编译或
+启动异常，先对照 §11 的适配表核对适配层。
 
 **换上游后本仓库做了什么适配**（详见 `scripts/apply-board.sh` / `patch-upstream.sh`）：
 

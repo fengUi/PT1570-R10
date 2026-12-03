@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: '上游 commit / 分支。默认 = crysister/rtl9617c-immortalwrt @ master HEAD 410d43d（2026-11-29），一般不要改'
+        description: '上游 commit / 分支。默认 = crysister/rtl9617c-immortalwrt @ master HEAD（每次编译取最新提交）；需要复现某次构建时可填 40 位 SHA'
         required: false
-        default: '410d43d9f23fec86c199cdef7513526f251e7c89'
+        default: 'master'
         type: string
       target_model:
         description: '选择要编译的机型（只产出所选机型的固件）。youhua_pt1570_r10=友华 PT1570-R10(默认/真机已验证)；tianyi_tyfza1_2p5g=天邑 TYFZA1 2.5G(上游机型，未验证)；tianyi_tyfza1_4ge=天邑 TYFZA1 4GE(本仓库注入，未验证)；youhua_pt1500_h10_2p5g=友华 PT1500-H10 2.5G(上游机型，未验证)'
@@ -52,15 +52,13 @@ env:
   FORCE_UNSAFE_CONFIGURE: 1
   BUILD_ROOT: /workdir
   REPO_URL: https://github.com/crysister/rtl9617c-immortalwrt.git
-  # 锁定基线 410d43d9f23fec86c199cdef7513526f251e7c89 的出处（便于以后追溯）：
-  #   仓库/分支：crysister/rtl9617c-immortalwrt @ master（当前 HEAD）
-  #   时间：2026-11-29 10:30 UTC
-  #   标题：rtl9617c: dts: fix TYFZA1 realtek,uni-ports mapping to <4 2 1 0>
-  #
-  # 为什么写完整 40 位 SHA：下面用 `git fetch --depth=1 origin "$SOURCE_REF"` 精确检出。
-  # 用分支名会随上游前进而漂移，镜像内容与缓存 key（pt1570-tc-<SOURCE_HASH>-…）都会失效。
-  # 上游默认分支是 master，回退拉取也用它；换 commit 后需要重新真机验证。
-  SOURCE_REF: ${{ github.event.inputs.source_ref || '410d43d9f23fec86c199cdef7513526f251e7c89' }}
+  # 默认跟随上游 master HEAD（每次运行取最新提交，不再固定某一天）。
+  # 需要字节级复现时，在 Run workflow 里填完整 40 位 SHA，例如最早验证过的
+  # 基线 410d43d9f23fec86c199cdef7513526f251e7c89（2026-11-29）。
+  # Clone 步骤统一用 `git fetch --depth=1 origin "$SOURCE_REF"`：
+  # 填 master 取最新 HEAD，填 SHA 精确检出。源码变化会让缓存 key
+  # （pt1570-tc-<SOURCE_HASH>-…）失效并触发重建，这是预期行为。
+  SOURCE_REF: ${{ github.event.inputs.source_ref || 'master' }}
   # 本次要编译的机型（workflow_dispatch 下拉选择，diy-part2/校验/Release 全跟随它）
   TARGET_MODEL: ${{ github.event.inputs.target_model || 'youhua_pt1570_r10' }}
   # 注意：必须用 inputs.*（布尔上下文）。github.event.inputs.* 是字符串，
@@ -161,11 +159,11 @@ jobs:
           cd "$BUILD_ROOT"
           git clone "$REPO_URL" --depth=1 openwrt
           cd openwrt
-          # 优先按锁定的 commit 检出；失败回退 master（并打 warning 提示重新锁 SHA）。
+          # SOURCE_REF 默认是 master（取最新 HEAD），也可填 40 位 SHA 精确复现。
+          # 拉取失败直接报错，不静默回退，避免"以为在编 master 其实编了别的"。
           if ! git fetch -q --depth=1 origin "$SOURCE_REF"; then
-            echo "::warning::按 commit 拉取失败，回退 master；请重新核对锁定 SHA"
-            git fetch -q --depth=1 origin master
-            echo "SOURCE_REF=master" >> "$GITHUB_ENV"
+            echo "::error::无法从上游拉取 $SOURCE_REF（分支或 commit 不存在）"
+            exit 1
           fi
           git checkout -q FETCH_HEAD
           echo "SOURCE_HASH=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
@@ -180,8 +178,8 @@ jobs:
       #
       #    冷编译 ≈ 55 分钟，其中工具链 10~12 分钟、内核+包 25 分钟。
       #    工具链 / ccache / feeds 三层都带上 SOURCE_HASH 与"配置指纹"：
-      #      * 源码锁死时几乎必命中 -> 直接跳过工具链重编；
-      #      * 源码或 diy/config 一变就换 key -> 绝不拿旧工具链编新代码。
+      #      * 源码未变时几乎必命中 -> 直接跳过工具链重编；
+      #      * 上游 master 前进、或填了新 SHA、或 diy/config 一变就换 key -> 绝不拿旧工具链编新代码。
       #    所有缓存都 continue-on-error：命中不了就退回全量编译，不会让构建失败。
       # =========================================================
       - name: Resolve cache key
