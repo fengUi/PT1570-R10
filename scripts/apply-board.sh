@@ -62,7 +62,7 @@ while IFS='|' read -r PROFILE DTS BOARD_NAME INC_NAME; do
     fail "DTS_STATUS=verified，但 $DTS 仍带 UNVERIFIED 标记"
   fi
 
-  if ! grep -q "define Device/${PROFILE}" "$IMG_MK"; then
+  if ! grep -qx "define Device/${PROFILE}" "$IMG_MK"; then
     python3 - "$IMG_MK" "$INC" "$PROFILE" <<'PY'
 import sys, pathlib, re
 mk, inc, profile = (pathlib.Path(p) for p in sys.argv[1:4])
@@ -95,7 +95,7 @@ PY
 
   # 新 platform.sh 是 case "$board" in ... 两处（check + do_upgrade），
   # 锚点行形如 "\tyouhua,pt1500-h10-2p5g|\"，不再是旧的 ") ;;"。
-  if ! grep -q "$BOARD_NAME" "$PLATFORM"; then
+  if ! grep -Eq "(^|[[:space:]|])${BOARD_NAME}([[:space:]|)]|$)" "$PLATFORM"; then
     python3 - "$PLATFORM" "$BOARD_NAME" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); name = sys.argv[2]
