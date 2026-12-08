@@ -393,9 +393,9 @@ if changed:
 PY
 
 # ---- 5/6. 结果校验 ----
-grep -q "SUPPORTED_DEVICES += youhua,pt1570-r10" "$IMG_MK" \
+grep -Eq "SUPPORTED_DEVICES [:+]= youhua,pt1570-r10" "$IMG_MK" \
   || fail "image/Makefile 缺 R10 SUPPORTED_DEVICES"
-grep -q "SUPPORTED_DEVICES += tianyi,tyfza1-4ge" "$IMG_MK" \
+grep -Eq "SUPPORTED_DEVICES [:+]= tianyi,tyfza1-4ge" "$IMG_MK" \
   || fail "image/Makefile 缺 4GE SUPPORTED_DEVICES"
 for b in youhua,pt1570-r10 tianyi,tyfza1-4ge; do
   grep -q "$b" "$PLATFORM" || fail "platform.sh 白名单缺 $b"
