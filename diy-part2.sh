@@ -454,6 +454,13 @@ got=$(md5sum "$DST/pe-tx-code.h" | cut -d' ' -f1)
   || fail "pe-tx-code.h md5=$got，参考版 PE 程序未生效"
 echo "  OK   rtl_ax_ap = PT1570 verified version"
 
+# hostapd / wpad 必须编入 11ac / 11ax，否则运行时会报 unknown configuration item 'ieee80211ax'
+grep -q "^CONFIG_DRIVER_11AC_SUPPORT=y$" .config \
+  || fail ".config 缺少 CONFIG_DRIVER_11AC_SUPPORT=y"
+grep -q "^CONFIG_DRIVER_11AX_SUPPORT=y$" .config \
+  || fail ".config 缺少 CONFIG_DRIVER_11AX_SUPPORT=y"
+echo "  OK   wpad 802.11ac/11ax enabled"
+
 echo "===== key config ====="
 grep -E '^CONFIG_TARGET_(BOARD|SUBTARGET)=' .config || true
 cp .config "$ASSETS/Config-final.txt"
