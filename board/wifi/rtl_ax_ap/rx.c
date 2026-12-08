@@ -17,10 +17,6 @@
 #define RTL_AX_RX_IRQS (BIT(20) | BIT(19) | BIT(2) | BIT(0))
 #define RTL_AX_IRQ_INDICATION (BIT(29) | BIT(24))
 
-static bool rx_packet_trace;
-module_param(rx_packet_trace, bool, 0644);
-MODULE_PARM_DESC(rx_packet_trace, "Capture RX packet prefixes and software FCS for diagnosis");
-
 struct rtl_ax_data_observation {
 	u64 sequence;
 	u32 words[8], bytes, info_bytes, payload_offset;
@@ -378,37 +374,9 @@ static bool rtl_ax_rx_drain(struct rtl_ax_rx *rx, unsigned int number)
 				queue->wifi_frames[type][subtype]++;
 				queue->wifi_encoding[encoding]++;
 				if (type == 2 && !(subtype & 4)) {
-					struct rtl_ax_data_observation *last = &queue->last_data[encoding];
-					unsigned long flags;
-					u32 computed = 0, frame = 0;
-
 					queue->wifi_data_encoding[encoding]++;
 					queue->wifi_data_icv_crc_ok += packet.icv_error;
-					if (!READ_ONCE(rx_packet_trace))
-						goto data_observed;
-					if (packet.bytes >= 4) {
-						computed = crc32_le(~0U, packet.payload, packet.bytes - 4) ^ ~0U;
-						frame = rtl_ax_ap_read32(packet.payload + packet.bytes - 4);
-						queue->data_fcs_ok[encoding] += computed == frame;
-						queue->data_fcs_error[encoding] += computed != frame;
-					}
-					/* Snapshot the actual DMA result before Linux submission.
-					 * The short copy shares the IRQ lock with its sysfs reader. */
-					spin_lock_irqsave(&rx->irq_lock, flags);
-					last->sequence = queue->wifi_data_encoding[encoding];
-					memset(last->words, 0, sizeof(last->words));
-					memcpy(last->words, packet.descriptor, packet.long_descriptor ? 32 : 16);
-					last->bytes = packet.bytes;
-					last->info_bytes = packet.driver_info_bytes;
-					last->payload_offset = packet.payload - packet.descriptor;
-					last->computed_fcs = computed;
-					last->frame_fcs = frame;
-					last->prefix_bytes = min_t(unsigned int, packet.bytes, sizeof(last->prefix));
-					memcpy(last->prefix, packet.payload, last->prefix_bytes);
-					spin_unlock_irqrestore(&rx->irq_lock, flags);
 				}
-
-data_observed:
 				if ((fc & 0x00ff) == 0x0080 && packet.bytes >= 36)
 					queue->beacons++;
 			}
@@ -729,9 +697,7 @@ static void rtl_ax_rx_work(struct work_struct *work)
 	spin_lock_irqsave(&rx->irq_lock, flags);
 	if (rx->running) {
 		if (retry)
-			/* A tick of exception backlog forces subsequent PE data onto ARM. */
-			mod_delayed_work(system_wq, &rx->work,
-				rx->rpq_owned ? 0 : msecs_to_jiffies(1));
+			mod_delayed_work(system_wq, &rx->work, 0);
 		else
 			rx->io->write32(rx->io->ctx, 0x30b0, RTL_AX_IRQ_INDICATION);
 	}

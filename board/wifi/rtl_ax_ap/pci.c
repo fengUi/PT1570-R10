@@ -21,6 +21,8 @@
 #include "role.h"
 #include "security.h"
 #include "rate.h"
+#include "rate-report.h"
+#include "scan.h"
 #include "port0.h"
 #include "beacon.h"
 #include "mac-runtime.h"
@@ -32,6 +34,7 @@
 #include "bb-dm.h"
 #include "dfs.h"
 #include "dig.h"
+#include "dig-runtime.h"
 #include "cfo.h"
 #include "environment.h"
 #include "rx-pipeline.h"
@@ -40,13 +43,16 @@
 #include "xb-channel.h"
 #include "rf-start.h"
 #include "rf-runtime.h"
+#include "xb-op5k.h"
 #include "dack.h"
 #include "rxdck.h"
 #include "c-rxdck.h"
 #include "xb-iqk.h"
 #include "c-iqk.h"
 #include "gapk.h"
+#include "xb-gapk.h"
 #include "c-gapk.h"
+#include "xb-dpk.h"
 #include "trim.h"
 #include "ref-power.h"
 #include "tssi-de.h"
@@ -58,12 +64,17 @@
 static bool txbf_mu;
 static bool ofdma;
 static bool force_fw_tx;
-static bool independent_xtal;
+static bool independent_xtal = true;
 static bool antenna_diversity;
 static bool prepare_ap_role;
 bool rtl_ax_datapath_profile;
+bool rtl_ax_xb_rfe54;
+module_param_named(xb_rfe54, rtl_ax_xb_rfe54, bool, 0644);
 module_param_named(datapath_profile, rtl_ax_datapath_profile, bool, 0644);
 MODULE_PARM_DESC(datapath_profile, "Measure host RX delivery and TX descriptor preparation time");
+bool rtl_ax_stock_power = true;
+module_param_named(stock_power, rtl_ax_stock_power, bool, 0644);
+MODULE_PARM_DESC(stock_power, "Match stock PT1570-R10 FCC power limits and unclipped ByRate ceiling");
 static unsigned int beacon_tx_ant;
 static unsigned int edcca_mode;
 static unsigned int hw_rts_time, hw_rts_length;
@@ -119,13 +130,17 @@ struct rtl_ax_ap {
 	u64 rfk_notifications;
 	struct rtl_ax_rf_start rf_start;
 	struct rtl_ax_rf_runtime rf_runtime;
+	struct rtl_ax_xb_op5k xb_op5k;
 	struct rtl_ax_dack dack;
 	struct rtl_ax_rxdck rxdck;
 	u8 rxdck_channel;
+	u32 rxdck_tracking_runs;
 	struct rtl_ax_xb_iqk xb_iqk;
 	struct rtl_ax_c_iqk c_iqk;
 	struct rtl_ax_gapk gapk;
+	struct rtl_ax_xb_gapk xb_gapk;
 	struct rtl_ax_c_gapk c_gapk;
+	struct rtl_ax_xb_dpk xb_dpk;
 	struct rtl_ax_trim trim;
 	struct rtl_ax_ref_power ref_power;
 	struct rtl_ax_tssi_de tssi_de;
@@ -145,6 +160,9 @@ struct rtl_ax_ap {
 	struct wiphy_work offload_work;
 	struct wiphy_work ra_update_work;
 	DECLARE_BITMAP(ra_pending, 128);
+	struct rtl_ax_bfee_params bfee[128];
+	u16 bfee_default[2];
+	bool bfee_active;
 	bool peer_authorized[128];
 	u64 offload_started;
 	int offload_result;
@@ -159,7 +177,13 @@ struct rtl_ax_ap {
 	struct wiphy_delayed_work cleanup_work;
 	struct wiphy_delayed_work ra_work;
 	struct wiphy_delayed_work dm_work;
-	bool ra_sampling;
+	unsigned int dm_tick;
+	bool scanning;
+	struct sk_buff *scan_pending;
+	u32 scan_word0, scan_word1;
+	u64 scan_received_ns;
+	u64 scan_matched, scan_unmatched;
+	u8 scan_last_bssid[6], scan_last_rpl;
 	u64 station_added, station_removed;
 	DECLARE_BITMAP(security_ids, RTL_AX_SECURITY_ENTRIES);
 	DECLARE_BITMAP(security_deleting, RTL_AX_SECURITY_ENTRIES);
@@ -195,7 +219,8 @@ struct rtl_ax_ap {
 	int ra_update_error[128];
 	u8 ra_txstats[128][32];
 	u64 ra_txstats_reports[128];
-	u8 ra_rssi[128][3];
+	u8 ra_rssi[128][3], ra_rssi_level[128];
+	struct rtl_ax_ra_rssi ra_rssi_state[128];
 	u64 ra_rssi_samples[128], ra_rssi_sent;
 	int ra_rssi_result;
 	u64 ra_ppdu_reports;
@@ -343,6 +368,8 @@ static int rtl_ax_h2c_send(void *ctx, const unsigned char *data,
 
 static int rtl_ax_monitor_receive(struct rtl_ax_ap *radio,
 	const struct rtl_ax_rx_packet *packet);
+static void rtl_ax_scan_complete_frame(struct rtl_ax_ap *radio,
+	const struct rtl_ax_rx_packet *report);
 
 static int rtl_ax_receive(void *ctx, const struct rtl_ax_rx_packet *packet)
 {
@@ -358,7 +385,7 @@ static int rtl_ax_receive(void *ctx, const struct rtl_ax_rx_packet *packet)
 
 		spin_lock_irqsave(&radio->command_lock, flags);
 		if (dfs->enabled && !dfs->detected) {
-			if (packet->bytes < 8 || (packet->bytes - 8) % 8) {
+			if (packet->bytes < 8 || packet->bytes > 8 + 61 * 8 || (packet->bytes - 8) % 8) {
 				dfs->malformed++;
 				spin_unlock_irqrestore(&radio->command_lock, flags);
 				return -EINVAL;
@@ -366,7 +393,7 @@ static int rtl_ax_receive(void *ctx, const struct rtl_ax_rx_packet *packet)
 			dfs->reports++;
 			dfs->pulses_seen += (packet->bytes - 8) / 8;
 			dfs->dropped += get_unaligned_le16(packet->payload);
-			detected = rtl_ax_dfs_detect(dfs, packet->payload + 8,
+			detected = rtl_ax_dfs_report(dfs, packet->payload + 8,
 				(packet->bytes - 8) / 8, ktime_get_boottime_seconds());
 			if (detected) {
 				dfs->detected = true;
@@ -381,24 +408,39 @@ static int rtl_ax_receive(void *ctx, const struct rtl_ax_rx_packet *packet)
 			ieee80211_radar_detected(radio->hw, NULL);
 		return 0;
 	}
-	if (packet->type == 0 && READ_ONCE(radio->monitor_started))
+	if (packet->type == 0 && READ_ONCE(radio->monitor_started)) {
+		rtl_ax_scan_complete_frame(radio, NULL);
 		return rtl_ax_monitor_receive(radio, packet);
+	}
 	if (packet->type == 1) {
-		struct rtl_ax_phy_signal signals[8];
-		unsigned int i;
+		struct rtl_ax_ra_sample sample;
+		u8 aci;
+		int aci_report, ra_sample;
 
+		rtl_ax_scan_complete_frame(radio, packet);
 		if (!(rtl_ax_ap_read32(packet->descriptor) & BIT(23))) return 0;
-		ret = rtl_ax_ppdu_signal(packet->payload, packet->bytes, signals);
+		ra_sample = rtl_ax_ppdu_ra_signal(packet->payload, packet->bytes,
+			rtl_ax_ap_read32(packet->descriptor + 4) & 15,
+			!!(rtl_ax_ap_read32(packet->descriptor + 12) & BIT(0)), &sample);
+		aci_report = rtl_ax_ppdu_aci(packet->payload, packet->bytes, &aci);
 		spin_lock_irqsave(&radio->command_lock, flags);
+		if (aci_report > 0) rtl_ax_dfs_aci(&radio->dfs, aci);
 		radio->ra_ppdu_reports++;
 		radio->ra_last_ppdu_bytes = packet->bytes;
 		memcpy(radio->ra_last_ppdu, packet->payload, min_t(unsigned int, packet->bytes, 64));
-		for (i = 0; ret > 0 && i < ret; i++) {
-			memcpy(radio->ra_rssi[signals[i].macid], signals[i].rssi, 3);
-			radio->ra_rssi_samples[signals[i].macid]++;
+		if (ra_sample > 0 && radio->ra_registered[sample.macid]) {
+			rtl_ax_ra_rssi_sample(&radio->ra_rssi_state[sample.macid], &sample,
+				radio->ra_rssi[sample.macid]);
+			if (sample.cfo_valid && radio->chip == RTL_AX_8852C &&
+			    READ_ONCE(radio->peer_authorized[sample.macid]) &&
+			    !READ_ONCE(radio->scanning)) {
+				radio->cfo.samples[sample.macid].sum += sample.cfo;
+				radio->cfo.samples[sample.macid].count++;
+			}
+			radio->ra_rssi_samples[sample.macid]++;
 		}
 		spin_unlock_irqrestore(&radio->command_lock, flags);
-		return ret < 0 ? ret : 0;
+		return ra_sample < 0 ? ra_sample : 0;
 	}
 	/* Original hal_handle_rx_buffer_C@279904/XB@28036c:
 	 * descriptor type7 is the WP recycle report; type8 is not RPQ. */
@@ -456,6 +498,9 @@ static int rtl_ax_receive(void *ctx, const struct rtl_ax_rx_packet *packet)
 		if (message.bytes < 8) return -EINVAL;
 		macid = get_unaligned_le16(message.payload);
 		if (macid >= 128) return -EINVAL;
+		/* Factory halbb_get_fw_ra_rpt ignores MU updates. Preserve the
+		 * last SU rate for station metrics. */
+		if (message.payload[4] & BIT(7)) return 0;
 		spin_lock_irqsave(&radio->command_lock, flags);
 		memcpy(radio->ra_feedback[macid], message.payload, 8);
 		radio->ra_reports[macid]++;
@@ -747,7 +792,7 @@ static int rtl_ax_self_role_prepare(struct rtl_ax_ap *radio, const u8 *address,
 	 * available for original receive/done acknowledgements. */
 	rtl_ax_role_unpause(unpause, 0);
 	rtl_ax_role_create(create, 0);
-	rtl_ax_role_join(join, 0);
+	rtl_ax_role_join(join, 0, radio->chip == RTL_AX_8852C ? 3 : 1);
 	rtl_ax_role_cam(radio->role_cam, 0, address);
 	pci_set_master(radio->pdev);
 	rtl_ax_h2c_start(&radio->io);
@@ -1078,12 +1123,14 @@ static int rtl_ax_load_firmware(struct rtl_ax_ap *radio, const struct firmware *
 				    radio->flash_calibration.xtal, &radio->rf_start);
 	if (ret)
 		return ret;
-	rtl_ax_rf_gpio_start(&radio->io, radio->chip, &radio->rf_start);
+	rtl_ax_rf_gpio_start(&radio->io, radio->chip, antenna_diversity, &radio->rf_start);
 	ret = rtl_ax_rf_nctl_start(&radio->pdev->dev, &radio->io, radio->chip,
 				 radio->identity.hardware_cv, &radio->rf_start);
 	if (ret)
 		return ret;
-	rtl_ax_ref_power_start(&radio->io, &radio->ref_power);
+	if (radio->chip == RTL_AX_8192XB)
+		radio->xb_op5k.thermal[0] = radio->xb_op5k.thermal[1] = 26;
+	rtl_ax_ref_power_start(&radio->io, radio->chip, &radio->ref_power);
 	ret = rtl_ax_rf_rck_start(&radio->io, &radio->rf_start);
 	if (ret)
 		return ret;
@@ -1094,7 +1141,7 @@ static int rtl_ax_load_firmware(struct rtl_ax_ap *radio, const struct firmware *
 	if (ret)
 		return ret;
 	ret = radio->chip == RTL_AX_8192XB ? rtl_ax_xb_rxdck_start(&radio->io, &radio->rxdck, false) :
-		rtl_ax_c_rxdck_start(&radio->io, &radio->rxdck, false);
+		rtl_ax_c_rxdck_start(&radio->io, &radio->rxdck, false, RTL_AX_RXDCK_NORMAL);
 	if (ret)
 		return ret;
 	ret = rtl_ax_trim_start(&radio->io, radio->chip, &radio->trim);
@@ -1163,8 +1210,28 @@ static ssize_t radio_bb_show(struct device *dev,
 	struct device_attribute *attr, char *buffer)
 {
 	struct rtl_ax_ap *radio = dev_get_drvdata(dev);
+	static const u32 bb_diag[] = {
+		0x10700, 0x10704, 0x10708, 0x1070c, 0x10710, 0x10714, 0x10718, 0x1071c,
+		0x10720, 0x10724, 0x10728, 0x1072c, 0x10730, 0x10734,
+		0x12300, 0x12304, 0x12308, 0x1230c, 0x12310, 0x12314, 0x12318, 0x1231c,
+		0x12320, 0x12324, 0x12328, 0x1232c, 0x12340, 0x12344,
+		0x145bc, 0x145c0, 0x145c4, 0x145c8, 0x145cc, 0x145d0, 0x145d4, 0x145d8,
+		0x14970, 0x14974, 0x14978, 0x149e8, 0x14b48, 0x14b64, 0x14b68, 0x14b6c,
+		0x14b70, 0x14b74, 0x14ba4, 0x14bb8, 0x14bbc, 0x14bc0, 0x14bc4, 0x14c7c,
+		0x14c80, 0x14c84, 0x14c88, 0x14678, 0x14688, 0x14694, 0x146a8, 0x1472c,
+		0x1473c, 0x14778, 0x14aa4, 0x1481c, 0x1484c, 0x144a0, 0x14e30, 0x16e30,
+		0x112a0, 0x112a4, 0x112a8, 0x112b8, 0x132a0, 0x132a4, 0x132a8, 0x132b8,
+		0x10d18, 0x10d80, 0x109a4,
+		0x15800, 0x15804, 0x15808, 0x15818, 0x15864, 0x158e4,
+		0x17804, 0x17808, 0x17818, 0x178e4,
+		0x18158, 0x18170, 0x181ac, 0x181b0, 0x181bc, 0x181f0,
+		0x18258, 0x18270, 0x182ac, 0x182b0, 0x182bc, 0x182f0,
+		0x1c0c4, 0x1c0c8, 0x1c1c4, 0x1c1c8,
+	};
+	ssize_t length;
+	unsigned int i;
 
-	return sysfs_emit(buffer,
+	length = sysfs_emit(buffer,
 		"base_rows=%u gain_rows=%u gain_offset=%d,%d gain_offset_tb=%d,%d "
 		"sys_func=0x%02x rf_ctrl=0x%08x bb0704=0x%08x "
 		"bb4df0=0x%08x bb6df0=0x%08x bb4e0c=0x%08x bb6e0c=0x%08x\n",
@@ -1176,6 +1243,11 @@ static ssize_t radio_bb_show(struct device *dev,
 		rtl_ax_read32(radio, 0x10704), rtl_ax_read32(radio, 0x14df0),
 		rtl_ax_read32(radio, 0x16df0), rtl_ax_read32(radio, 0x14e0c),
 		rtl_ax_read32(radio, 0x16e0c));
+	for (i = 0; i < ARRAY_SIZE(bb_diag); i++)
+		length += sysfs_emit_at(buffer, length, "%04x=%08x%s",
+			bb_diag[i] & 0xffff, rtl_ax_read32(radio, bb_diag[i]),
+			(i & 7) == 7 || i + 1 == ARRAY_SIZE(bb_diag) ? "\n" : " ");
+	return length;
 }
 static DEVICE_ATTR_RO(radio_bb);
 
@@ -1235,20 +1307,24 @@ static ssize_t radio_rf_analog_show(struct device *dev,
 	struct device_attribute *attr, char *buffer)
 {
 	struct rtl_ax_ap *radio = dev_get_drvdata(dev);
-	const unsigned int regs[] = {0x00, 0x18, 0x30};
-	unsigned int path, i;
+	unsigned int path, reg;
 	ssize_t length = 0;
 
 	/* Serializes the original SIPI read request/result transaction. */
 	mutex_lock(&radio->command_mutex);
-	for (path = 0; path < 2; path++)
-		for (i = 0; i < ARRAY_SIZE(regs); i++) {
+	for (path = 0; path < 2; path++) {
+		length += sysfs_emit_at(buffer, length, "RF_Path(%u)\n", path);
+		for (reg = 0; reg < 256; reg++) {
 			u32 value = 0;
-			int ret = rtl_ax_phy_rf_read(&radio->io, path, regs[i], &value);
+			int ret = rtl_ax_phy_rf_read(&radio->io, path, reg, &value);
 
-			length += sysfs_emit_at(buffer, length,
-				"path=%u address=%02x result=%d value=%05x\n", path, regs[i], ret, value);
+			if (!(reg & 15))
+				length += sysfs_emit_at(buffer, length, "%02x:", reg);
+			length += sysfs_emit_at(buffer, length, "%c%05x%s",
+				ret ? '!' : ' ', ret ? (u32)(-ret) : value,
+				(reg & 15) == 15 ? "\n" : "");
 		}
+	}
 	mutex_unlock(&radio->command_mutex);
 	return length;
 }
@@ -1418,18 +1494,20 @@ static ssize_t radio_signal_show(struct device *dev,
 	struct rtl_ax_ap *radio = dev_get_drvdata(dev);
 	struct rtl_ax_bb_dm *dm = &radio->bb_dm;
 	u32 psd = rtl_ax_read32(radio, 0x1422c), la = rtl_ax_read32(radio, 0x9660);
-	u32 collision = rtl_ax_read32(radio, 0x10c70);
+	u32 collision = rtl_ax_read32(radio, 0x10c70), edcca = rtl_ax_read32(radio, 0x14840);
 
 	return sysfs_emit(buffer, "LA=%s buffer=%u samples=%u trigger_us=%u cfg=%08x "
 		"PSD=%s fft=%u IQ=%u average=%u path=%u input=%u cfg=%08x "
 		"EDCCA=%s mode=%u power_offset=%u capabilities=%u,%u,%u,%u "
-		"collision_state=%u cfg=%08x dynamic_policy=pending DFS_runtime=pending DIG_periodic=pending\n",
+		"collision_state=%u cfg=%08x EDCCA_high=%u EDCCA_low=%u EDCCA_cfg=%08x "
+		"collision_threshold=%u dynamic_policy=%s DFS_runtime=running DIG_periodic=running\n",
 		dm->la_ready ? "initialized" : "pending", dm->la_buffer_bytes, dm->la_samples, dm->la_trigger_time, la,
 		dm->psd_ready ? "initialized" : "pending", dm->psd_fft_points,
 		(psd >> 11) & 3, (psd >> 13) & 3, (psd >> 17) & 3, (psd >> 19) & 3, psd,
 		dm->edcca_ready ? "initialized" : "pending", dm->edcca_mode, dm->edcca_power_offset,
 		dm->edcca_cap_2g, dm->edcca_cap_5g, dm->edcca_cap_6g, dm->edcca_cap_carrier,
-		(collision >> 20) & 63, collision);
+		(collision >> 20) & 63, collision, dm->edcca_high, dm->edcca_low, edcca,
+		(collision >> 11) & 31, dm->edcca_mode ? "pending" : "running");
 }
 static DEVICE_ATTR_RO(radio_signal);
 
@@ -1505,10 +1583,12 @@ static ssize_t radio_dig_show(struct device *dev,
 	u32 cck_control = rtl_ax_read32(radio, 0x14b74);
 
 	return sysfs_emit(buffer, "initialization=%s mode=%u max_gaincode=%u,%u,%u "
-		"IB_peak=%d IB_backoff=%u initial_RSSI=%u IGI=%u FA=%u,%u,%u,%u "
+		"IB_peak=%d IB_backoff=%u RSSI=%u IGI=%u FA=%u,%u,%u,%u "
 		"TDMA_ms=%u FAHM_ms=%u damping=%u/%u PD_requested=%u bandwidth_index=%u "
 		"OFDM_enable=%u encoded=%u cfg=%08x CCK_enable=%u low=%d high=%u "
-		"cfg=%08x/%08x follow_PAGC=%u periodic_DIG=pending\n",
+		"cfg=%08x/%08x follow_PAGC=%u periodic_DIG=running "
+		"linked=%u RSSI_min_half=%u updates=%llu FAHM_reports=%llu not_ready=%llu "
+		"FAHM_permille=%u damping_active=%u\n",
 		dig->initialized ? "applied" : "pending", dig->mode,
 		dig->max_gaincode[0], dig->max_gaincode[1], dig->max_gaincode[2],
 		dig->ib_peak_power, dig->ib_backoff, dig->igi_rssi, dig->unit[0].igi,
@@ -1517,7 +1597,8 @@ static ssize_t radio_dig_show(struct device *dev,
 		dig->tdma_period, dig->fahm_time, dig->damping_enabled, dig->damping_count_limit,
 		dig->pd_requested, dig->bandwidth, !!(ofdm & BIT(29)), (ofdm >> 6) & 31,
 		ofdm, !!(cck_control & BIT(30)), (s8)(cck >> 24), (cck >> 16) & 255,
-		cck, cck_control, dig->unit[0].follow_pagc);
+		cck, cck_control, dig->unit[0].follow_pagc, dig->linked, dig->rssi_min,
+		dig->updates, dig->reports, dig->not_ready, dig->false_alarms, dig->damping_active);
 }
 static DEVICE_ATTR_RO(radio_dig);
 
@@ -1534,14 +1615,15 @@ static ssize_t radio_cfo_show(struct device *dev,
 		"thresholds=%u,%u,%u,%u steps=%u,%u,%u,%u digital_shift=%u "
 		"timer_ms=%u timer_enabled=%u dynamic_acceleration=%u "
 		"manual_comp=%u valid=%u weight=%u MAC_comp=%u "
-		"cfg=%08x/%08x/%08x periodic_CFO=pending crystal_adjustment=pending\n",
+		"cfg=%08x/%08x/%08x tracked_MACID=%u preamble_CFO_Q2_kHz=%d crystal_cap=%u\n",
 		cfo->initialized ? "applied" : "pending", cfo->crystal_default,
 		cfo->crystal_lower, cfo->crystal_upper,
 		cfo->threshold[0], cfo->threshold[1], cfo->threshold[2], cfo->threshold[3],
 		cfo->step[0], cfo->step[1], cfo->step[2], cfo->step[3], cfo->digital_shift,
 		cfo->timer_period, cfo->timer_enabled, cfo->dynamic_acceleration,
 		rtl_ax_read32(radio, 0x14264) & 255, !!(valid & BIT(29)), (weight >> 24) & 15,
-		power & 7, valid, weight, power);
+		power & 7, valid, weight, power, READ_ONCE(cfo->sample_peer),
+		READ_ONCE(cfo->last), READ_ONCE(cfo->crystal_current));
 }
 static DEVICE_ATTR_RO(radio_cfo);
 
@@ -1553,10 +1635,26 @@ static ssize_t radio_environment_show(struct device *dev,
 	unsigned int i;
 	ssize_t length = sysfs_emit(buffer, "initialization=%s CCX_unit=%u CLM_input=%u "
 		"NHM_include_CCA=%u threshold_last_NHM_FAHM=%u,%u "
-		"measurement_trigger=pending report_collection=pending\n",
+		"NHM_trigger=%s NHM_report=%s\n",
 		environment->initialized ? "applied" : "pending", environment->ccx_unit,
 		environment->clm_input, environment->nhm_include_cca,
-		environment->nhm_threshold[10], environment->fahm_threshold[10]);
+		environment->nhm_threshold[10], environment->fahm_threshold[10],
+		environment->background_started ? "running" : "pending",
+		environment->nhm_ready ? "ready" : "not-ready");
+
+	length += sysfs_emit_at(buffer, length,
+		"NHM_samples=%llu not_ready=%llu period=%u TX=%u CCA=%u idle=%u "
+		"idle_ratio=%u noise_ratio=%u false_alarms=%u throughput_Mbps=%u RX_loss=%d\n",
+		environment->samples, environment->not_ready, environment->nhm_period,
+		environment->nhm_tx, environment->nhm_cca, environment->nhm_idle,
+		environment->nhm_idle_ratio, environment->nhm_noise_ratio,
+		environment->false_alarms, environment->throughput, environment->external_loss);
+	length += sysfs_emit_at(buffer, length,
+		"NHM_raw_bins=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+		environment->nhm_bins[0], environment->nhm_bins[1], environment->nhm_bins[2],
+		environment->nhm_bins[3], environment->nhm_bins[4], environment->nhm_bins[5],
+		environment->nhm_bins[6], environment->nhm_bins[7], environment->nhm_bins[8],
+		environment->nhm_bins[9], environment->nhm_bins[10], environment->nhm_bins[11]);
 
 	for (i = 0; i < ARRAY_SIZE(rtl_ax_environment_start); i++) {
 		const struct rtl_ax_environment_write *write = &rtl_ax_environment_start[i];
@@ -1689,9 +1787,44 @@ static int rtl_ax_dfs_start_locked(struct rtl_ax_ap *radio)
 	dfs->in_cac = !radio->ap_started;
 	ret = rtl_ax_dfs_hardware(&radio->io, true);
 	if (ret) return ret;
+	if (dfs->two_segments) {
+		bool lower_radar = false;
+
+		for (unsigned int i = 0; i < 4; i++) {
+			unsigned int channel = radio->channel.center - 14 + i * 4;
+			int frequency = ieee80211_channel_to_frequency(channel, NL80211_BAND_5GHZ);
+			struct ieee80211_channel *lower = ieee80211_get_channel(radio->hw->wiphy, frequency);
+
+			if (lower)
+				lower_radar |= !!(lower->flags & IEEE80211_CHAN_RADAR);
+		}
+		dfs->bypass_segment0 = !lower_radar;
+	}
 	dfs->hardware_enabled = dfs->enabled = true;
 	rtl_ax_tx_dfs_block(radio->tx, dfs->in_cac);
 	return 0;
+}
+
+static int rtl_ax_rxdck_tracking_locked(struct rtl_ax_ap *radio)
+{
+	int ret;
+
+	if (radio->chip != RTL_AX_8852C || !radio->channel.configured ||
+	    !radio->rxdck_channel || !rtl_ax_c_rxdck_track(&radio->rxdck,
+		 radio->channel.band, radio->rf_runtime.thermal)) return 0;
+	if (!rtl_ax_tx_running(radio->tx))
+		return 0;
+	ret = rtl_ax_tx_pause(radio->tx);
+	if (ret) {
+		rtl_ax_tx_open(radio->tx);
+		return ret;
+	}
+	usleep_range(20000, 21000);
+	ret = rtl_ax_c_rxdck_start(&radio->io, &radio->rxdck,
+		radio->c_tssi.ready, RTL_AX_RXDCK_THERMAL);
+	rtl_ax_tx_open(radio->tx);
+	if (!ret) radio->rxdck_tracking_runs++;
+	return ret;
 }
 
 /* Caller holds command_mutex across channel and receive-mode ownership. */
@@ -1731,8 +1864,13 @@ static int rtl_ax_receive_configure(struct rtl_ax_ap *radio, unsigned int primar
 	ret = radio->chip == RTL_AX_8852C ?
 		rtl_ax_c_receive_channel(&radio->io, &radio->phy, &radio->bb_dm, primary, channel, bandwidth, &radio->channel) :
 		rtl_ax_xb_receive_channel(&radio->io, &radio->phy, &radio->bb_dm, primary, channel, bandwidth, &radio->channel);
-	if (!ret && radio->chip == RTL_AX_8852C)
-		rtl_ax_c_dig_bandwidth(&radio->io, &radio->dig, bandwidth);
+	if (!ret) {
+		if (radio->chip == RTL_AX_8192XB)
+			rtl_ax_xb_op5k_channel(&radio->io, &radio->xb_op5k, radio->identity.hardware_cv);
+		rtl_ax_dig_bandwidth(&radio->io, &radio->dig, bandwidth);
+		/* Discard FAHM reports spanning RF channel calibration. */
+		radio->dig.fahm_triggered = radio->dig.fahm_configured = false;
+	}
 	if (!ret)
 		ret = rtl_ax_power_apply(&radio->io, radio->chip, &radio->power_inputs,
 			radio->channel.band, primary, channel, bandwidth, radio->power_country,
@@ -1743,7 +1881,7 @@ static int rtl_ax_receive_configure(struct rtl_ax_ap *radio, unsigned int primar
 	if (!ret) {
 		memset(&radio->rxdck, 0, sizeof(radio->rxdck));
 		ret = radio->chip == RTL_AX_8192XB ? rtl_ax_xb_rxdck_start(&radio->io, &radio->rxdck, radio->xb_tssi.ready) :
-			rtl_ax_c_rxdck_start(&radio->io, &radio->rxdck, radio->c_tssi.ready);
+			rtl_ax_c_rxdck_start(&radio->io, &radio->rxdck, radio->c_tssi.ready, RTL_AX_RXDCK_CHANNEL);
 		if (!ret)
 			radio->rxdck_channel = channel;
 	}
@@ -1751,6 +1889,8 @@ static int rtl_ax_receive_configure(struct rtl_ax_ap *radio, unsigned int primar
 		ret = rtl_ax_gapk_channel(&radio->io, radio->chip, channel, &radio->gapk);
 		if (!ret && radio->chip == RTL_AX_8852C)
 			ret = rtl_ax_c_gapk_start(&radio->io, channel, &radio->c_gapk);
+		else if (!ret && !radio->gapk.xb_rfe_skip)
+			ret = rtl_ax_xb_gapk_start(&radio->io, channel, &radio->xb_gapk);
 	}
 	if (!ret) {
 		if (radio->chip == RTL_AX_8192XB)
@@ -1771,20 +1911,25 @@ static int rtl_ax_receive_configure(struct rtl_ax_ap *radio, unsigned int primar
 			rtl_ax_c_tssi_de20(&radio->io, &radio->flash_calibration, &radio->trim, channel, bandwidth, &radio->tssi_de);
 	}
 	if (!ret) {
-		/* Actual RFE54: C bypass check@32b3e8 (>50), XB@3523ec
-		 * (51..89). force_bypass/onoff clears the current DPK index's
-		 * high nibble for both SCC paths; without DPK cal its index is 0. */
-		rtl_ax_channel_field(&radio->io, 0x81bc, 0xf0000000, 0);
-		rtl_ax_channel_field(&radio->io, 0x82bc, 0xf0000000, 0);
-		radio->dpk_bypassed = true;
-		/* C dpk@32b938 reruns RF RX_DCK when initializer reK is set,
-		 * including on the bypass branch, after TSSI has been enabled. */
-		if (radio->chip == RTL_AX_8852C && radio->rxdck.rek_enabled)
-			ret = rtl_ax_c_rxdck_start(&radio->io, &radio->rxdck, radio->c_tssi.ready);
+		if (radio->chip == RTL_AX_8192XB && !rtl_ax_xb_rfe54) {
+			ret = rtl_ax_xb_dpk_start(&radio->io, channel, bandwidth, &radio->xb_dpk);
+			radio->dpk_bypassed = !radio->xb_dpk.ready;
+		} else {
+			/* Actual RFE54: C bypass check@32b3e8 (>50), XB@3523ec
+			 * (51..89). force_bypass/onoff clears the current DPK index's
+			 * high nibble for both SCC paths; without DPK cal its index is 0. */
+			rtl_ax_channel_field(&radio->io, 0x81bc, 0xf0000000, 0);
+			rtl_ax_channel_field(&radio->io, 0x82bc, 0xf0000000, 0);
+			radio->dpk_bypassed = true;
+			/* C dpk@32b938 reruns RF RX_DCK when initializer reK is set,
+			 * including on the bypass branch, after TSSI has been enabled. */
+			if (radio->chip == RTL_AX_8852C && radio->rxdck.rek_enabled)
+				ret = rtl_ax_c_rxdck_start(&radio->io, &radio->rxdck, radio->c_tssi.ready, RTL_AX_RXDCK_CHANNEL);
+		}
 	}
 resume:
+	rtl_ax_scan_complete_frame(radio, NULL);
 	if (!ret) ret = rtl_ax_dfs_start_locked(radio);
-	radio->dfs.error = ret;
 	pci_set_master(radio->pdev);
 	rtl_ax_h2c_start(&radio->io);
 	rtl_ax_rx_open(radio->rx);
@@ -1792,6 +1937,9 @@ resume:
 		ret = rtl_ax_bb_channel_notify_locked(radio);
 	if (!ret && channel_changed && radio->chip == RTL_AX_8852C)
 		ret = rtl_ax_rfk_notify_locked(radio);
+	/* A channel is reusable only after calibration and firmware notification. */
+	if (ret && channel_changed) radio->channel.configured = false;
+	radio->dfs.error = ret;
 	if (!ret && radio->monitor_started)
 		rtl_ax_tx_open(radio->tx);
 	return ret;
@@ -1859,9 +2007,17 @@ static ssize_t radio_rf_runtime_show(struct device *dev,
 
 	mutex_lock(&radio->command_mutex);
 	length = sysfs_emit(buffer, "periods=%u thermal=%u,%u LCK_thermal=%u,%u "
-		"LCK_runs=%u LCK_timeouts=%u result=%d\n", state->periods,
+		"LCK_runs=%u LCK_timeouts=%u result=%d RXDCK_runs=%u RXDCK_thermal=%u,%u retries=%u,%u\n", state->periods,
 		state->thermal[0], state->thermal[1], state->lck_thermal[0], state->lck_thermal[1],
-		state->lck_runs, state->lck_timeouts, state->result);
+		state->lck_runs, state->lck_timeouts, state->result, radio->rxdck_tracking_runs,
+		radio->rxdck.thermal[0], radio->rxdck.thermal[1], radio->rxdck.retries[0], radio->rxdck.retries[1]);
+	if (radio->chip == RTL_AX_8192XB)
+		length += sysfs_emit_at(buffer, length,
+			"OP5K_ready=%u adjusted=%u runs=%u default=%u,%u result=%u,%u thermal=%u,%u\n",
+			radio->xb_op5k.channel_ready, radio->xb_op5k.adjusted, radio->xb_op5k.runs,
+			radio->xb_op5k.defaults[0], radio->xb_op5k.defaults[1],
+			radio->xb_op5k.result[0], radio->xb_op5k.result[1],
+			radio->xb_op5k.thermal[0], radio->xb_op5k.thermal[1]);
 	mutex_unlock(&radio->command_mutex);
 	return length;
 }
@@ -2041,10 +2197,13 @@ static ssize_t radio_gapk_show(struct device *dev,
 	ssize_t length;
 
 	mutex_lock(&radio->command_mutex);
-	length = sysfs_emit(buffer, "GAPK_init=%s channel=%u RFE=54 calibration=%s "
+	length = sysfs_emit(buffer, "GAPK_init=%s channel=%u RFE=%u calibration=%s "
 		"RF10055_A_B=%05x,%05x HW_table_A_B=%u,%u\n", state->initialized ? "applied" : "pending",
-		state->channel, state->xb_rfe_skip ? "skipped-by-original-XB-RFE-gate" :
-			radio->c_gapk.ready ? "C-SCC5G-applied" : "C-measurement-pending",
+		state->channel, (radio->chip == RTL_AX_8192XB && !rtl_ax_xb_rfe54) ? 50 : 54,
+		state->xb_rfe_skip ? "skipped-by-original-XB-RFE-gate" :
+			(radio->chip == RTL_AX_8192XB ?
+				(radio->xb_gapk.ready ? "XB-2G-applied" : "XB-measurement-pending") :
+				(radio->c_gapk.ready ? "C-SCC5G-applied" : "C-measurement-pending")),
 		state->table_readback[0], state->table_readback[1],
 		(state->table_readback[0] >> 19) & 1, (state->table_readback[1] >> 19) & 1);
 	if (radio->chip == RTL_AX_8852C) {
@@ -2077,8 +2236,21 @@ static ssize_t radio_gapk_restore_show(struct device *dev,
 	ssize_t length = 0;
 
 	mutex_lock(&radio->command_mutex);
-	if (radio->chip == RTL_AX_8192XB) {
+	if (radio->chip == RTL_AX_8192XB && rtl_ax_xb_rfe54) {
 		length = sysfs_emit(buffer, "GAPK_measurement=skipped-by-original-XB-RFE54\n");
+		goto unlock;
+	}
+	if (radio->chip == RTL_AX_8192XB) {
+		struct rtl_ax_xb_gapk *xb = &radio->xb_gapk;
+
+		for (path = 0; path < 2; path++) {
+			for (i = 0; i < ARRAY_SIZE(rtl_ax_xb_gapk_kip_regs); i++)
+				length += sysfs_emit_at(buffer, length, "path=%u BB=%04x saved=%08x restored=%08x\n",
+					path, rtl_ax_xb_gapk_kip_regs[i] + path * 0x100, xb->kip_saved[path][i], xb->kip_restored[path][i]);
+			for (i = 0; i < ARRAY_SIZE(rtl_ax_xb_gapk_rf_regs); i++)
+				length += sysfs_emit_at(buffer, length, "path=%u RF=%05x saved=%05x restored=%05x\n",
+					path, rtl_ax_xb_gapk_rf_regs[i], xb->rf_saved[path][i], xb->rf_restored[path][i]);
+		}
 		goto unlock;
 	}
 	for (path = 0; path < 2; path++) {
@@ -2222,10 +2394,28 @@ static ssize_t radio_dpk_show(struct device *dev,
 	ssize_t length;
 
 	mutex_lock(&radio->command_mutex);
-	length = sysfs_emit(buffer, "DPK=%s RFE=54 current_index=0 path_fields=%u,%u C_post_TSSI_RX_DCK=%u\n",
-		radio->dpk_bypassed ? "original-external-FEM-bypass" : "pending",
-		rtl_ax_read32(radio, 0x181bc) >> 28, rtl_ax_read32(radio, 0x182bc) >> 28,
-		radio->chip == RTL_AX_8852C && radio->dpk_bypassed && radio->rxdck.rek_enabled);
+	if (radio->chip == RTL_AX_8192XB && !rtl_ax_xb_rfe54) {
+		struct rtl_ax_xb_dpk *d = &radio->xb_dpk;
+
+		length = sysfs_emit(buffer,
+			"DPK=%s RFE=50 ready=%u cal_ok=%u,%u agc_fail=%u,%u reg_81bc=%08x,%08x "
+			"kset=%u,%u gs=%02x,%02x pwsf=%u,%u ther_init=%u,%u cur_therm=%u,%u "
+			"delta=%d,%d rek=%u/%u,%u/%u mask=%02x,%02x rxg=%u,%u ts0=%u,%u\n",
+			d->ready ? "applied" : (radio->dpk_bypassed ? "bypassed" : "pending"),
+			d->ready, d->cal_ok[0], d->cal_ok[1], d->agc_fail[0], d->agc_fail[1],
+			d->reg_81bc[0], d->reg_81bc[1],
+			d->kset[0], d->kset[1], d->dpk_gs[0], d->dpk_gs[1], d->pwsf[0], d->pwsf[1],
+			d->ther_init[0], d->ther_init[1], d->cur_therm[0], d->cur_therm[1],
+			d->therm_delta[0], d->therm_delta[1],
+			d->rek_cnt[0][0], d->rek_cnt[0][1], d->rek_cnt[1][0], d->rek_cnt[1][1],
+			d->rek_mask[0], d->rek_mask[1],
+			d->sync_rxg[0], d->sync_rxg[1], d->last_ts0[0], d->last_ts0[1]);
+	} else {
+		length = sysfs_emit(buffer, "DPK=%s RFE=54 current_index=0 path_fields=%u,%u C_post_TSSI_RX_DCK=%u\n",
+			radio->dpk_bypassed ? "original-external-FEM-bypass" : "pending",
+			rtl_ax_read32(radio, 0x181bc) >> 28, rtl_ax_read32(radio, 0x182bc) >> 28,
+			radio->chip == RTL_AX_8852C && radio->dpk_bypassed && radio->rxdck.rek_enabled);
+	}
 	mutex_unlock(&radio->command_mutex);
 	return length;
 }

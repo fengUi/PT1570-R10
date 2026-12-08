@@ -37,13 +37,21 @@ static inline void rtl_ax_rf_gpio_mux(const struct rtl_ax_io *io, unsigned int g
 }
 
 static inline void rtl_ax_rf_gpio_start(const struct rtl_ax_io *io,
-	unsigned int chip, struct rtl_ax_rf_start *rf)
+	unsigned int chip, bool antenna_diversity, struct rtl_ax_rf_start *rf)
 {
 	static const u8 mac_pins_C[6] = { 1, 2, 3, 6, 7, 10 };
 	static const u8 mac_pins_XB[6] = { 1, 2, 3, 6, 7, 11 };
 	const u8 *pins;
 	unsigned int i;
 
+	/* PT1570-R10 RTL8192XB uses RFE50 (internal FEM, no external FEM GPIO).
+	 * Explicitly clear power-on BB-mux defaults on 0x02d0..0x02d7 to match stock. */
+	if (chip == RTL_AX_8192XB && !rtl_ax_xb_rfe54) {
+		io->write32(io->ctx, 0x02d0, 0xffffffff);
+		io->write32(io->ctx, 0x02d4, 0xffff0fff);
+		rf->gpio_ready = true;
+		return;
+	}
 	/* Exact board RFE54 branches set_gpio_C@30f69c/XB@33e32c. */
 	if (chip == RTL_AX_8852C) {
 		rtl_ax_rf_gpio_pin(io, 10, 0, true, 4);
@@ -64,10 +72,16 @@ static inline void rtl_ax_rf_gpio_start(const struct rtl_ax_io *io,
 	}
 	for (i = 0; i < 6; i++)
 		rtl_ax_rf_gpio_mux(io, pins[i]);
-	/* The original eFEM diversity output is C11/XB12, inverted ZERO7. */
-	i = chip == RTL_AX_8852C ? 11 : 12;
-	rtl_ax_rf_gpio_pin(io, i, 0, true, 7);
-	rtl_ax_rf_gpio_mux(io, i);
+	/* The original eFEM diversity output is C11/XB12, inverted ZERO7;
+	 * stock RFE54 halrf_set_gpio_8852c does not drive C11 when off. */
+	if (chip != RTL_AX_8852C || antenna_diversity) {
+		i = chip == RTL_AX_8852C ? 11 : 12;
+		rtl_ax_rf_gpio_pin(io, i, 0, true, 7);
+		rtl_ax_rf_gpio_mux(io, i);
+	} else {
+		/* Ensure hot-reloads or non-zero reset values clear C11 BB mux. */
+		rtl_ax_update8(io, 0x2d5, 0xf0, 0);
+	}
 	rf->gpio_ready = true;
 }
 
@@ -80,8 +94,8 @@ static inline int rtl_ax_rf_crystal_start(const struct rtl_ax_io *io,
 	 * operation. Input is dev_cap.is_indiv_xtal, not its inverse.
 	 * Shared (0): C clears8[1:0]; XB uses127. Independent (1):
 	 * C preserves8[1:0]; XB uses flash xcap. C always uses flash xcap. */
-	if (chip == RTL_AX_8852C && !independent) {
-		ret = rtl_ax_xtal_write(io, 8, 0, 3);
+	if (chip == RTL_AX_8852C) {
+		ret = rtl_ax_xtal_write(io, 8, independent ? 3 : 0, 3);
 		if (ret)
 			return ret;
 	}

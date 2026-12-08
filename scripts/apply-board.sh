@@ -231,6 +231,48 @@ if 'youhua,pt1570-r10)' not in text:
     print('02_network: R10/4GE cases injected')
 PY
 
+# ---- 3b/6. Wi-Fi RFS (rtl_ax_ap) 与 schedutil 调频延迟优化 ----
+PKT_STEER="$WRT/target/linux/rtl9617c/base-files/usr/libexec/platform/packet-steering.sh"
+if [ -f "$PKT_STEER" ] && grep -q '\*/rtw89_\*)' "$PKT_STEER" && ! grep -q '\*/rtl_ax_ap)' "$PKT_STEER"; then
+  python3 - "$PKT_STEER" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text(encoding='utf-8')
+anchor = '\t\t*/rtw89_*)'
+end_marker = '\t\t\t;;\n\tesac'
+idx = text.find(anchor)
+assert idx != -1
+end = text.find(end_marker, idx)
+assert end != -1
+rtl_arm = (
+    '\t\t\t;;\n'
+    '\t\t*/rtl_ax_ap)\n'
+    '\t\t\tdevpath="${driver%/device/driver}"\n'
+    '\t\t\tfor q in "$devpath"/queues/rx-*/rps_flow_cnt; do\n'
+    '\t\t\t\t[ -w "$q" ] && echo "$wifi_rfs_queue" > "$q" 2>/dev/null || true\n'
+    '\t\t\tdone\n'
+    '\t\t\t;;\n\tesac'
+)
+text = text[:end] + rtl_arm + text[end + len(end_marker):]
+p.write_text(text, encoding='utf-8', newline='\n')
+print('packet-steering.sh: enabled RFS rps_flow_cnt for rtl_ax_ap')
+PY
+fi
+
+CPU_INIT="$WRT/feeds/rtl9617c/luci-app-rtl9617c-pon/root/etc/init.d/rtl9617c-cpu"
+if [ -f "$CPU_INIT" ] && grep -q "printf '100000\\\\n'" "$CPU_INIT"; then
+  python3 - "$CPU_INIT" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text(encoding='utf-8')
+old = "printf '100000\\n'"
+new = "printf '20000\\n'"
+if old in text:
+    p.write_text(text.replace(old, new, 1), encoding='utf-8', newline='\n')
+    print('rtl9617c-cpu: schedutil rate_limit_us 100000 -> 20000')
+PY
+fi
+
 # ---- 4/6. 内核适配层（rtl_ax_ap + tyfza1 LED）----
 KPATCH="$WRT/target/linux/rtl9617c/patches-6.18"
 WF="$WRT/target/linux/rtl9617c/files-6.18"

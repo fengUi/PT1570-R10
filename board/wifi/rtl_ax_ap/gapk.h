@@ -32,6 +32,8 @@ static inline int rtl_ax_gapk_initialize(const struct rtl_ax_io *io,
 	return 0;
 }
 
+extern bool rtl_ax_xb_rfe54;
+
 static inline int rtl_ax_gapk_channel(const struct rtl_ax_io *io, unsigned int chip,
 	unsigned int center, struct rtl_ax_gapk *state)
 {
@@ -41,9 +43,8 @@ static inline int rtl_ax_gapk_channel(const struct rtl_ax_io *io, unsigned int c
 		return ret;
 	state->channel = center;
 	/* Actual do_txgapk_XB@35b17c returns directly for RFE>50 after
-	 * saving channel info. TYFZA1 RFE54 takes that original branch.
-	 * C has no such gate and its measurement remains to be ported. */
-	state->xb_rfe_skip = chip == RTL_AX_8192XB;
+	 * saving channel info. RFE 50 (iFEM) runs XB TXGAPK before IQK/TSSI/DPK. */
+	state->xb_rfe_skip = (chip == RTL_AX_8192XB && rtl_ax_xb_rfe54);
 	return 0;
 }
 #endif

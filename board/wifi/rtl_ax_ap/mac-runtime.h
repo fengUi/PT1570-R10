@@ -83,11 +83,14 @@ static inline int rtl_ax_dle_scc(const struct rtl_ax_io *io)
 	return ret;
 }
 
-static inline void rtl_ax_preload_scc(const struct rtl_ax_io *io)
+static inline void rtl_ax_preload_scc(const struct rtl_ax_io *io, unsigned int chip)
 {
 	/* Original preload_init_set(BAND0,SCC). Keep both CAM entry fields. */
 	rtl_ax_update32(io, 0x9f48, 0x03ff0000, 0x82080000);
 	rtl_ax_update32(io, 0x9f4c, 0x00000fff, 0x00000134);
+	/* Four C peers, two entries each; never repartition active preload CAM. */
+	if (chip == RTL_AX_8852C)
+		rtl_ax_update32(io, 0x9f48, 0x00001f1f, 0x00000208);
 }
 
 static inline void rtl_ax_hfc_scc(const struct rtl_ax_io *io, unsigned int chip)
@@ -130,7 +133,7 @@ static inline int rtl_ax_mac_memory_start(const struct rtl_ax_io *io,
 	ret = rtl_ax_dle_scc(io);
 	if (ret)
 		return ret;
-	rtl_ax_preload_scc(io);
+	rtl_ax_preload_scc(io, chip);
 	rtl_ax_hfc_scc(io, chip);
 	return 0;
 }
@@ -227,12 +230,10 @@ static inline void rtl_ax_cmac_receive_filter(const struct rtl_ax_io *io)
 static inline void rtl_ax_hal_start_receive(const struct rtl_ax_io *io,
 	unsigned int rts_time, unsigned int rts_length)
 {
-	/* Actual hal_start_C/XB normal path uses RX_FLTR_MODE_AP_NORMAL4.
-	 * rtw_hal_mac_set_rxfltr_by_mode@1b170c→converter@22fddc produces
-	 * policy value440e/mask47ff. Its flags precede the original explicit
-	 * MPDU limit11264B,represented by22 units of512B. */
+	/* Select AP filtering without shrinking the capacity configured by
+	 * rtl_ax_cmac_receive(). 22 x 512 would reject valid MPDUs up to
+	 * the 11454-byte maximum advertised in our VHT capability. */
 	rtl_ax_update32(io, 0xce20, 0x000047ff, 0x0000440e);
-	rtl_ax_update32(io, 0xce20, 0x003f0000, 22U << 16);
 	/* hw_rts_th@1eb5b8:32us time units/highbyte,16B length units/lowbyte.
 	 * Actual C/XB hw capability defaults both inputs to0. */
 	io->write16(io->ctx, 0xc614, ((rts_time >> 5) << 8) | ((rts_length >> 4) & 255));
@@ -341,6 +342,39 @@ static inline void rtl_ax_cmac_protocol(const struct rtl_ax_io *io, int firmware
 	 * chip families. BothC/XB return without those writes. */
 }
 
+static inline void rtl_ax_mac_bfee_init(const struct rtl_ax_io *io)
+{
+	/* Original mac_init_snd_mee@2375dc, SCC band0, C/XB. */
+	rtl_ax_update32(io, 0xcd78, 0, RTL_AX_BIT(2));
+	io->write32(io->ctx, 0xcd8c, 0x29292911);
+	io->write32(io->ctx, 0xcd80, 0xff000007);
+	rtl_ax_update32(io, 0xcd88, 0, 0x10520000);
+	rtl_ax_update32(io, 0xce64, 0, 0x03000000);
+}
+
+#define RTL_AX_BFEE_MAX_STS 3
+
+struct rtl_ax_bfee_params {
+	u32 rrsc;
+	u8 nc, nr, cb;
+	bool he;
+};
+
+static inline u16 rtl_ax_mac_bfee_encode(const struct rtl_ax_bfee_params *params)
+{
+	return params->nc | (params->nr << 3) | (params->cb << 8) | (1U << 10);
+}
+
+static inline void rtl_ax_mac_bfee_peer(const struct rtl_ax_io *io,
+					u16 vht, u16 he, u32 rrsc)
+{
+	/* Original mac_set_csi_para_reg@237a70 + mac_csi_rrsc@237928, band0/port0. */
+	rtl_ax_update32(io, 0xcd88, 0, RTL_AX_BIT(28));
+	io->write16(io->ctx, 0xcd88, vht);
+	io->write16(io->ctx, 0xcd94, he);
+	io->write32(io->ctx, 0xcd8c, rrsc);
+}
+
 static inline int rtl_ax_mac_cmac_start(const struct rtl_ax_io *io,
 					unsigned int chip, int firmware_tx)
 {
@@ -360,6 +394,11 @@ static inline int rtl_ax_mac_cmac_start(const struct rtl_ax_io *io,
 	if (ret)
 		return ret;
 	rtl_ax_cmac_protocol(io, firmware_tx);
+	rtl_ax_mac_bfee_init(io);
+	/* C/XB hal_trx_init disables NAV padding; its disabled branch leaves
+	 * the upper protocol fields and NAV_OVER_TXOP_EN untouched. */
+	io->write16(io->ctx, 0xc674, 0);
+	io->write16(io->ctx, 0xc678, 0);
 	return 0;
 }
 
@@ -422,7 +461,7 @@ static inline void rtl_ax_mac_trx_registers(const struct rtl_ax_io *io)
 	if (value != next)
 		io->write32(io->ctx, 0x9410, next);
 	value = io->read32(io->ctx, 0x9414);
-	next = (value & 0xff00ff00) | 0x00ff000c;
+	next = (value & 0xff00ff00) | 0x0020001e;
 	if (value != next)
 		io->write32(io->ctx, 0x9414, next);
 	/* set_l2_status changes a host state byte,not a hardware register.

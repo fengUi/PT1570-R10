@@ -283,8 +283,6 @@ void rtl_ax_limits_release(struct rtl_ax_limits *limits)
 int rtl_ax_limits_load(struct device *dev, unsigned int chip, unsigned int stage,
 		       struct rtl_ax_limits *limits)
 {
-	const char *family = chip == RTL_AX_8852C ? "rtl8852ce" : "rtl8192xbe";
-	const char *fem = chip == RTL_AX_8852C ? "RTK66587_BPF" : "RTK66287";
 	const char *const names[] = {"TXPWR_LMT.txt", "TXPWR_LMT_RU.txt",
 		"TXPWR_LMT_6G_LPI.txt", "TXPWR_LMT_RU_6G_LPI.txt",
 		"TXPWR_LMT_6G_STD.txt", "TXPWR_LMT_RU_6G_STD.txt",
@@ -297,8 +295,7 @@ int rtl_ax_limits_load(struct device *dev, unsigned int chip, unsigned int stage
 		const char *file = stage && table == 2 ? "TXPWR_LMT_6G_LOW.txt" :
 			stage && table == 3 ? "TXPWR_LMT_RU_6G_LOW.txt" : names[table];
 
-		snprintf(name, sizeof(name), "realtek/tyfza1/%s/RFE54/%s%s%s",
-			 family, stage ? fem : "", stage ? "/" : "", file);
+		snprintf(name, sizeof(name), "%s/%s", rtl_ax_fw_dir(chip, stage), file);
 		ret = rtl_ax_limit_file(dev, name, limits, table & 1, table / 2);
 		if (ret)
 			return ret;

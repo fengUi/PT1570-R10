@@ -18,6 +18,7 @@ struct rtl_ax_power_inputs {
 	struct rtl_ax_limits limits[RTL_AX_PHY_STAGES];
 	bool ready;
 };
+extern bool rtl_ax_stock_power;
 int rtl_ax_power_inputs_load(struct device *dev, unsigned int chip,
 			     struct rtl_ax_power_inputs *inputs);
 struct rtl_ax_power_hardware {

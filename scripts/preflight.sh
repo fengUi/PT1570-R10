@@ -83,10 +83,10 @@ if [ -n "$WF" ] && [ -f "$WF" ]; then
 fi
 
 # ---------------------------------------------------------------
-sec "3. 射频表完整性（70 张：RFE50 + RFE54 全量）"
+sec "3. 射频表完整性（82 张：RFE50 + RFE54 + PON_2G 全量）"
 T=files/lib/firmware/realtek/tyfza1
 n=$(find "$T" -name '*.txt' | wc -l)
-[ "$n" = 70 ] && ok "70 张 .txt" || bad "射频表 $n != 70"
+[ "$n" = 82 ] && ok "82 张 .txt" || bad "射频表 $n != 82"
 nb=$(find "$T" -name '*.bin' | wc -l)
 [ "$nb" -ge 7 ] && ok "WiFi 固件 bin ≥ 7 ($nb)" || bad "bin 仅 $nb"
 python3 scripts/verify-rf-tables.py "$T" >/dev/null \
@@ -446,8 +446,8 @@ sec "6. WiFi 驱动 overlay 资产完整性"
 DRV=board/wifi/rtl_ax_ap
 if [ -d "$DRV" ]; then
   got=$(md5sum "$DRV/pe-tx-code.h" 2>/dev/null | cut -d' ' -f1)
-  [ "$got" = "7eb49893f43b897bf03fa82ae2323984" ] \
-    && ok "pe-tx-code.h = 参考 PE 版本" || bad "pe-tx-code.h md5 不符（$got）"
+  [ "$got" = "7d260ee18eae9a7fc9ccad72d2e67031" ] \
+    && ok "pe-tx-code.h = 参考 PE 版本 (WFO NI/1024-VP/64B headroom)" || bad "pe-tx-code.h md5 不符（$got）"
   grep -q 'PT1570-RF-TABLE-QUIRK' "$DRV/limits.c" \
     && ok "limits.c 含 PShape 空列兼容" || bad "limits.c 缺 PShape 兼容"
   grep -q 'state->input_ready = false;' "$DRV/c-tssi.h" \

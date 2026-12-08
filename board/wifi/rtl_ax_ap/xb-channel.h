@@ -85,6 +85,13 @@ static inline void rtl_ax_xb_gain_cal2g(const struct rtl_ax_io *io,
 			rtl_ax_channel_field(io, 0x4e2c, path ? 0xff00 : 0xff, (u8)(normal * 16));
 		}
 	}
+	if (dm->normal_gain_valid) {
+		int avg = (dm->normal_gain[0][0] + dm->normal_gain[1][0]) >> 1;
+
+		rtl_ax_channel_field(io, 0x4b48, 0x000000ff, (u8)(dm->cck_packet_threshold - avg));
+		rtl_ax_channel_field(io, 0x4b48, 0x00ff0000, (u8)(dm->cck_rssi_offset - avg));
+		rtl_ax_channel_field(io, 0x4ba4, 0x000000ff, (u8)(dm->cck_sbd_threshold - avg));
+	}
 }
 
 static inline void rtl_ax_xb_bb2g(const struct rtl_ax_io *io,

@@ -18,6 +18,10 @@
 #include "pe-tx-code.h"
 #include "ni-state.h"
 
+static bool disable_pe_tx;
+module_param(disable_pe_tx, bool, 0644);
+MODULE_PARM_DESC(disable_pe_tx, "Bypass PE TX offload and build TX descriptors on host");
+
 #define RTL_AX_TX_ENTRIES 256
 #define RTL_AX_TX_PAGES 384
 static int ni_test_remove(struct rtl_ax_tx *tx);
@@ -191,7 +195,7 @@ struct rtl_ax_tx *rtl_ax_tx_prepare(struct pci_dev *pdev, const struct rtl_ax_io
 	ni_state_init(tx);
 	tx->io = io;
 	spin_lock_init(&tx->lock);
-	{
+	if (!READ_ONCE(disable_pe_tx)) {
 		ret = pe_probe_alloc(&tx->pe, pdev->device == 0xc852 ? 0 : 1);
 		if (ret) goto release;
 		/* PCIe snoops ARM caches; PE reads DDR without that snoop path. */
@@ -227,7 +231,7 @@ struct rtl_ax_tx *rtl_ax_tx_prepare(struct pci_dev *pdev, const struct rtl_ax_io
 		rtl_ax_update32(io, 0x1300 + channel * 4, 0x3f3f3f,
 			channel * 5 | 5U << 8 | (channel < 8 ? 2U : 1U) << 16);
 	}
-	{
+	if (!READ_ONCE(disable_pe_tx)) {
 		ret = rtl_ax_tx_pe_start(tx);
 		if (ret) goto release;
 	}
@@ -307,6 +311,11 @@ void rtl_ax_tx_dfs_block(struct rtl_ax_tx *tx, bool blocked)
 	rtl_ax_update32(tx->io, 0xc398, 0x3ffff,
 		blocked || tx->paused ? 0 : tx->scheduler_saved | BIT(8));
 	spin_unlock_irqrestore(&tx->lock, flags);
+}
+
+bool rtl_ax_tx_running(const struct rtl_ax_tx *tx)
+{
+	return READ_ONCE(tx->running);
 }
 
 void rtl_ax_tx_open(struct rtl_ax_tx *tx)
@@ -598,6 +607,8 @@ int rtl_ax_tx_submit(struct rtl_ax_tx *tx, struct ieee80211_hw *hw,
 			memcpy(tx->pe.memory + 0xe400 + macid * 8, skb->data, 6);
 		}
 	} else {
+	bool no_ack = info->flags & IEEE80211_TX_CTL_NO_ACK;
+
 	memset(page, 0, RTL_AX_TX_WP_BYTES);
 	if (slot.mapping) {
 		struct scatterlist *sg;
@@ -614,7 +625,7 @@ int rtl_ax_tx_submit(struct rtl_ax_tx *tx, struct ieee80211_hw *hw,
 	length = 56 + RTL_AX_TX_WP_SEQUENCE_BYTES + addresses * RTL_AX_TX_WP_ADDRESS_BYTES;
 	rtl_ax_tx_wd(page, skb->len, addresses, rate, gi, bandwidth,
 		le16_to_cpu(header->seq_ctrl) >> 4, ieee80211_hdrlen(header->frame_control),
-		info->flags & IEEE80211_TX_CTL_NO_ACK, is_multicast_ether_addr(header->addr1),
+		no_ack, is_multicast_ether_addr(header->addr1),
 		rtl_ax_tx_channels[ring], qsel, tid_indicators[tid], macid, aggregate, density);
 	if (info->control.hw_key) {
 		rtl_ax_store32(page, rtl_ax_ap_read32(page) | BIT(24));
@@ -709,7 +720,8 @@ int rtl_ax_tx_report(struct rtl_ax_tx *tx, struct ieee80211_hw *hw, const struct
 		u32 report = rtl_ax_ap_read32(packet->payload + offset);
 		unsigned int id = (report >> 16) & 0xfff, status = (report >> 13) & 7;
 		unsigned int qsel = (report >> 8) & 31;
-		unsigned int ring = qsel < 4 ? qsel : qsel == 0x12 ? 4 : qsel == 0x11 ? 5 : RTL_AX_TX_RINGS;
+		/* Stock C/XB maps QSEL0..3 and 4..7 to the same band0 DMA channels. */
+		unsigned int ring = qsel < 8 ? qsel & 3 : qsel == 0x12 ? 4 : qsel == 0x11 ? 5 : RTL_AX_TX_RINGS;
 		struct rtl_ax_tx_slot slot;
 		struct ieee80211_tx_info *info;
 		__le16 completed_sequence = 0;

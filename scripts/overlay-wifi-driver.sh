@@ -87,7 +87,7 @@ patch(sys.argv[2], [
 PY
 
 # ---- 强校验：确保覆盖生效、且确实是"已 revert 的 PE 实现" ----
-EXP_PE_MD5=7eb49893f43b897bf03fa82ae2323984
+EXP_PE_MD5=7d260ee18eae9a7fc9ccad72d2e67031
 got=$(md5sum "$DST/pe-tx-code.h" | cut -d' ' -f1)
 [ "$got" = "$EXP_PE_MD5" ] \
   || fail "pe-tx-code.h md5=$got，期望 $EXP_PE_MD5（参考版 PE 程序未生效）"

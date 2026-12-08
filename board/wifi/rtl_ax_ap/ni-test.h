@@ -1,35 +1,42 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Per-radio NI VP/EPP/EQ state, consumed by the shared PE1 executor. */
+/* Per-radio NI VP/EPP/EQ state, attached via rtl9617c-ni WFO radio API. */
 #include <linux/etherdevice.h>
+#include <linux/of.h>
+#include <linux/of_platform.h>
 
-#define RING_BYTES RTL9617C_WIFI_EPP_BYTES
-#define BUFFER_COUNT RTL9617C_WIFI_BUFFERS
+#define RING_BYTES (1U << (tx->ni.epp_shift ? tx->ni.epp_shift : RTL9617C_WIFI_EPP_SHIFT))
+#define NI_UPLINK_MASK 1023U
 #define EPP_CONSUMERS 0x11c00
 #define EPP_RETIRE_TARGETS 0x19400
-#define PACKETS 8192
-#define TEST_FRAME_BYTES 1500
 static DEFINE_MUTEX(ni_test_lock);
 static void ni_route_ps(struct work_struct *work);
 #include "pe-event.h"
 
 static void ni_state_init(struct rtl_ax_tx *tx)
 {
- struct rtl_ax_ni_state *state = &tx->ni;
- unsigned int slot = tx->pdev->device == 0xc852 ? 0 : 1;
- state->tx = tx; state->cpu = 3 - slot; state->eq = 6 + slot;
- state->profile = 7 - slot; state->vp_index = 9 + slot;
- state->registers[0] = 0x61e8 + state->eq * 20;
- for (unsigned int i = 1; i < 5; i++) state->registers[i] = state->registers[0] + i * 4;
- state->registers[5] = 0x6128 + state->profile * 4;
- state->registers[6] = 0x6148 + state->cpu * 4;
- state->registers[7] = 0x61c8 + state->cpu * 4;
- state->registers[8] = 0x6558 + state->cpu * 4;
- state->registers[9] = 0x657c + state->profile * 4;
- state->registers[10] = 0x65a4 + state->cpu * 32;
- state->registers[11] = 0x7100 + state->cpu * 32;
- state->registers[12] = 0x7200 + state->cpu * 32;
- state->registers[13] = 0x6108;
- INIT_WORK(&state->ps_work, ni_route_ps);
+	struct rtl_ax_ni_state *state = &tx->ni;
+
+	state->tx = tx;
+	state->slot = tx->pdev->device == 0xc852 ? 0 : 1;
+	state->epp_shift = RTL9617C_WIFI_EPP_SHIFT;
+	INIT_WORK(&state->ps_work, ni_route_ps);
+}
+
+static struct device *ni_device_lookup(struct rtl_ax_tx *tx)
+{
+	struct platform_device *pdev;
+	struct device_node *np;
+
+	if (tx->ni.dev)
+		return tx->ni.dev;
+	np = of_find_compatible_node(NULL, NULL, "realtek,rtl9617c-ni");
+	if (!np)
+		return NULL;
+	pdev = of_find_device_by_node(np);
+	of_node_put(np);
+	if (pdev)
+		tx->ni.dev = &pdev->dev;
+	return tx->ni.dev;
 }
 
 static void ni_test_buffered(struct rtl_ax_tx *tx, unsigned int macid, u16 tids)
@@ -76,45 +83,28 @@ static void ni_route_sleep(struct rtl_ax_tx *tx, unsigned int macid)
 	if (READ_ONCE(tx->peer_authorized[macid])) schedule_work(&tx->ni.ps_work);
 }
 
-static int ni_access(struct rtl_ax_tx *tx, unsigned int offset, u32 command)
-{
-	u32 status;
-	writel(command, tx->ni.regs + offset);
-	return readl_poll_timeout(tx->ni.regs + offset, status, !(status & BIT(31)), 1, 100000);
-}
-
-static int attr_write(struct rtl_ax_tx *tx, unsigned int index, const u32 *value)
-{
-	writel(value[0], tx->ni.regs + 0x66ac);
-	writel(value[1], tx->ni.regs + 0x66a8);
-	return ni_access(tx, 0x66a4, BIT(31) | BIT(30) | index);
-}
-
 static int uplink_release(struct rtl_ax_tx *tx)
 {
 	u32 status;
 	int ret;
-	if (!tx->ni.uplink_memory) return 0;
+
+	if (!tx->ni.uplink_active)
+		return 0;
 	put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + 372);
 	dma_wmb();
 	ret = rtl_ax_tx_pause(tx);
-	if (ret) return ret;
-	ret = readl_poll_timeout(tx->ni.vp + 0x1c, status, (status & 63) == (readl(tx->ni.vp + 0x18) & 63), 10, 100000);
-	if (ret) { rtl_ax_tx_open(tx); return ret; }
-	writel(0, tx->ni.vp);
+	if (ret)
+		return ret;
+	ret = readl_poll_timeout(tx->ni.vp + 0x1c, status,
+		(status & NI_UPLINK_MASK) == (readl(tx->ni.vp + 0x18) & NI_UPLINK_MASK), 10, 100000);
+	if (ret) {
+		rtl_ax_tx_open(tx);
+		return ret;
+	}
 	put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + 352);
 	put_unaligned_le32(get_unaligned_le32(tx->pe.memory + PE_PROBE_MAILBOX + 360),
 		tx->pe.memory + PE_PROBE_MAILBOX + 364);
-	writel(tx->ni.vp_saved[1], tx->ni.vp + 8);
-	writel(tx->ni.vp_saved[2], tx->ni.vp + 12);
-	writel(BIT(31) | BIT(30), tx->ni.vp + 4);
-	ret = readl_poll_timeout(tx->ni.vp + 4, status, !(status & BIT(31)), 1, 100000);
-	if (ret) { rtl_ax_tx_open(tx); return ret; }
-	writel(tx->ni.vp_saved[3], tx->ni.vp + 0x64);
-	writel(tx->ni.vp_saved[4], tx->ni.vp + 0x78);
-	writel((readl(tx->ni.dma + 0x14) & ~(3U << (tx->ni.vp_index * 2))) | (tx->ni.vp_saved[0] & (3U << (tx->ni.vp_index * 2))), tx->ni.dma + 0x14);
-	dma_free_coherent(tx->dma_device, 512, tx->ni.uplink_memory, tx->ni.uplink_dma);
-	tx->ni.uplink_memory = NULL;
+	tx->ni.uplink_active = false;
 	dma_wmb();
 	rtl_ax_tx_open(tx);
 	return 0;
@@ -138,29 +128,27 @@ static void uplink_counter_start(struct rtl_ax_tx *tx, u32 start)
 
 int rtl_ax_tx_uplink(struct rtl_ax_tx *tx, struct net_device *netdev, unsigned int macid, unsigned int wifi_id)
 {
-	u32 status;
+	u32 vp_read;
 	int ret = 0;
+
 	mutex_lock(&ni_test_lock);
-	if (!macid) { ret = uplink_release(tx); goto done; }
-	if (tx->ni.route_dev != netdev || tx->ni.route_macid != macid || !tx->ni.active || tx->ni.uplink_memory ||
-	    !wifi_id || wifi_id > 60) { ret = -EINVAL; goto done; }
-	if (readl(tx->ni.vp)) { ret = -EBUSY; goto done; }
+	if (!macid) {
+		ret = uplink_release(tx);
+		goto done;
+	}
+	if (tx->ni.route_dev != netdev || tx->ni.route_macid != macid ||
+	    !tx->ni.active || tx->ni.uplink_active || !wifi_id || wifi_id > 60) {
+		ret = -EINVAL;
+		goto done;
+	}
 	ret = rtl_ax_tx_pause(tx);
-	if (ret) { rtl_ax_tx_open(tx); goto done; }
-	tx->ni.uplink_memory = dma_alloc_coherent(tx->dma_device, 512, &tx->ni.uplink_dma, GFP_KERNEL);
-	if (!tx->ni.uplink_memory) { ret = -ENOMEM; rtl_ax_tx_open(tx); goto done; }
-	memset(tx->ni.uplink_memory, 0, 512);
-	tx->ni.vp_saved[0] = readl(tx->ni.dma + 0x14); tx->ni.vp_saved[1] = readl(tx->ni.vp + 8);
-	tx->ni.vp_saved[2] = readl(tx->ni.vp + 12); tx->ni.vp_saved[3] = readl(tx->ni.vp + 0x64); tx->ni.vp_saved[4] = readl(tx->ni.vp + 0x78);
-	writel(0, tx->ni.vp + 0x64);
-	writel(2, tx->ni.vp + 8); writel((u32)tx->ni.uplink_dma + 6, tx->ni.vp + 12);
-	writel(BIT(31) | BIT(30), tx->ni.vp + 4);
-	ret = readl_poll_timeout(tx->ni.vp + 4, status, !(status & BIT(31)), 1, 100000);
-	if (ret) { uplink_release(tx); goto done; }
-	writel((tx->ni.vp_saved[0] & ~(3U << (tx->ni.vp_index * 2))) | (1U << (tx->ni.vp_index * 2)), tx->ni.dma + 0x14);
-	writel(0, tx->ni.vp + 0x78);
-	put_unaligned_le32(tx->ni.uplink_dma, tx->pe.memory + PE_PROBE_MAILBOX + 356);
-	uplink_counter_start(tx, readl(tx->ni.vp + 0x1c) & 63);
+	if (ret) {
+		rtl_ax_tx_open(tx);
+		goto done;
+	}
+	vp_read = rtl9617c_ni_wifi_vp_read(tx->ni.dev, tx->ni.slot) & NI_UPLINK_MASK;
+	put_unaligned_le32(lower_32_bits(tx->ni.uplink_dma), tx->pe.memory + PE_PROBE_MAILBOX + 356);
+	uplink_counter_start(tx, vp_read);
 	for (unsigned int word = 96; word <= 97; word++)
 		put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + word * 4);
 	put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + 452);
@@ -168,8 +156,8 @@ int rtl_ax_tx_uplink(struct rtl_ax_tx *tx, struct net_device *netdev, unsigned i
 	put_unaligned_le32(macid, tx->pe.memory + PE_PROBE_MAILBOX + 372);
 	rtl_ax_rx_uplink_peer(tx->rx, wifi_id, tx->hw);
 	dma_wmb();
-	put_unaligned_le32((0xb3001100 + tx->ni.vp_index * 0xa0), tx->pe.memory + PE_PROBE_MAILBOX + 352);
-	writel(1, tx->ni.vp);
+	put_unaligned_le32(0xb3001100U + tx->ni.vp_index * 0xa0U, tx->pe.memory + PE_PROBE_MAILBOX + 352);
+	tx->ni.uplink_active = true;
 	rtl_ax_tx_open(tx);
 done:
 	mutex_unlock(&ni_test_lock);
@@ -178,61 +166,29 @@ done:
 
 static bool ni_epps_empty(struct rtl_ax_tx *tx)
 {
+	u32 mask = RING_BYTES - 1;
 	unsigned int cos;
-	for (cos = 0; cos < 8; cos++)
-		if (readl(tx->ni.regs + (0x7000 + tx->ni.cpu * 32) + cos * 4) != readl(tx->ni.regs + tx->ni.registers[11] + cos * 4)) return false;
-	return true;
-}
 
-static void ni_restore_registers(struct rtl_ax_tx *tx)
-{
-	unsigned int i;
-	for (i = 0; i < 14; i++)
-		if (tx->ni.registers[i] != 0x6108)
-			writel(tx->ni.registers[i] == tx->ni.registers[11] ? readl(tx->ni.regs + (0x7000 + tx->ni.cpu * 32)) : tx->ni.saved[i], tx->ni.regs + tx->ni.registers[i]);
-	for (i = 0; i < 8; i++) {
-		writel(tx->ni.arb[i], tx->ni.regs + 0x1658);
-		ni_access(tx, 0x1654, BIT(31) | BIT(30) | (i * 64 + 16 + tx->ni.cpu));
-	}
-	for (i = 0; i < 8; i++) {
-		writel(tx->ni.epp_bases[i], tx->ni.regs + tx->ni.registers[12] + i * 4);
-		writel(tx->ni.epp_eq[i], tx->ni.regs + tx->ni.registers[10] + i * 4);
-		writel(readl(tx->ni.regs + (0x7000 + tx->ni.cpu * 32) + i * 4), tx->ni.regs + tx->ni.registers[11] + i * 4);
-	}
-	attr_write(tx, tx->ni.eq, tx->ni.attrs[0]);
-	attr_write(tx, 48 + tx->ni.cpu, tx->ni.attrs[1]);
-	/* ES_CTRL also owns CPU0/LAN/PON. Restore only this radio's CPU enable bit. */
-	writel((readl(tx->ni.regs + 0x6108) & ~BIT(tx->ni.cpu)) |
-		(tx->ni.saved[13] & BIT(tx->ni.cpu)), tx->ni.regs + 0x6108);
+	for (cos = 0; cos < 8; cos++)
+		if ((readl(tx->ni.regs + 0x7000 + tx->ni.cpu * 32 + cos * 4) & mask) !=
+		    (readl(tx->ni.regs + 0x7100 + tx->ni.cpu * 32 + cos * 4) & mask))
+			return false;
+	return true;
 }
 
 static int ni_test_release(struct rtl_ax_tx *tx)
 {
 	unsigned int i;
-	u32 status;
 	int ret;
 
 	if (tx->ni.active) {
-		/* Stop new EPP publication before changing ring bases and pool maps. */
+		/* Stop new EPP publication before draining PE and detaching WFO radio. */
 		writel(readl(tx->ni.regs + 0x6108) & ~BIT(tx->ni.cpu), tx->ni.regs + 0x6108);
 		readl(tx->ni.regs + 0x6108);
 		if (!ni_epps_empty(tx)) return -EBUSY;
 		if (get_unaligned_le32(tx->pe.memory + PE_PROBE_MAILBOX + 152)) return -EBUSY;
 		/* Empty EPPs do not account for WPs awaiting RPQ or EQ return. */
 		if (get_unaligned_le32(tx->pe.memory + PE_PROBE_MAILBOX + 120)) return -EBUSY;
-	}
-	if (tx->ni.vp_active) {
-		writel(0, tx->ni.vp);
-		ret = readl_poll_timeout(tx->ni.vp + 0x1c, status, readl(tx->ni.vp + 0x18) == status, 1, 100000);
-		if (ret) return ret;
-		writel(tx->ni.vp_saved[1], tx->ni.vp + 8);
-		writel(tx->ni.vp_saved[2], tx->ni.vp + 12);
-		writel(BIT(31) | BIT(30), tx->ni.vp + 4);
-		readl_poll_timeout(tx->ni.vp + 4, status, !(status & BIT(31)), 1, 100000);
-		writel(tx->ni.vp_saved[3], tx->ni.vp + 0x64);
-		writel(tx->ni.vp_saved[4], tx->ni.vp + 0x78);
-		writel((readl(tx->ni.dma + 0x14) & ~(3U << (tx->ni.vp_index * 2))) |
-			(tx->ni.vp_saved[0] & (3U << (tx->ni.vp_index * 2))), tx->ni.dma + 0x14);
 	}
 	ret = rtl_ax_tx_pause(tx);
 	if (ret) return ret;
@@ -246,44 +202,46 @@ static int ni_test_release(struct rtl_ax_tx *tx)
 		put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + 96);
 	}
 	dma_wmb();
-	if (tx->ni.active) ni_restore_registers(tx);
+	if (tx->ni.active)
+		rtl9617c_ni_wifi_radio_detach(tx->ni.dev, tx->ni.slot);
 	rtl_ax_tx_open(tx);
-	if (tx->ni.test_memory) dma_free_coherent(tx->dma_device, SZ_256K, tx->ni.test_memory, tx->ni.test_dma);
-	if (tx->ni.dma) iounmap(tx->ni.dma);
 	if (tx->ni.regs) iounmap(tx->ni.regs);
-	tx->ni.active = tx->ni.vp_active = false;
-	tx->ni.test_memory = NULL; tx->ni.regs = tx->ni.dma = tx->ni.vp = NULL;
+	tx->ni.active = tx->ni.uplink_active = false;
+	tx->ni.regs = tx->ni.vp = NULL;
 	return 0;
 }
 
 static int ni_test_prepare(struct rtl_ax_tx *tx, unsigned int macid)
 {
-	static const u32 attr[] = { 0x0a008060, 0 };
+	struct rtl9617c_wifi_radio_info info = {};
 	unsigned int i;
 	int ret;
 
+	if (!ni_device_lookup(tx))
+		return -ENODEV;
+	ret = rtl9617c_ni_wifi_radio_attach(tx->ni.dev, tx->ni.slot, &info);
+	if (ret) {
+		pr_warn("native PE WFO radio%u attach failed: %d\n", tx->ni.slot, ret);
+		return ret;
+	}
 	tx->ni.regs = ioremap(0x4f4300000ULL, 0x10000);
-	tx->ni.dma = ioremap(0x4f7001000ULL, 0x1000);
-	if (!tx->ni.regs || !tx->ni.dma) return -ENOMEM;
-	tx->ni.vp = tx->ni.dma + 0x100 + tx->ni.vp_index * 0xa0;
-	pr_info("native PE packet pre EQ%u=%08x/%08x EPP%u=%u/%u base=%08x VP%u=%08x/%u/%u\n",
-		tx->ni.eq, readl(tx->ni.regs + tx->ni.registers[0]), readl(tx->ni.regs + tx->ni.registers[0] + 4), tx->ni.cpu * 8, readl(tx->ni.regs + tx->ni.registers[11]), readl(tx->ni.regs + (0x7000 + tx->ni.cpu * 32)),
-		readl(tx->ni.regs + tx->ni.registers[12]), tx->ni.vp_index, readl(tx->ni.vp), readl(tx->ni.vp + 0x1c), readl(tx->ni.vp + 0x18));
-	if (!(readl(tx->ni.regs + tx->ni.registers[0]) & 1) || readl(tx->ni.regs + tx->ni.registers[0] + 4) != (BUFFER_COUNT << 16 | (RTL9617C_WIFI_BID_START + tx->pe.slot * BUFFER_COUNT)) ||
-	    readl(tx->ni.regs + tx->ni.registers[11]) != readl(tx->ni.regs + (0x7000 + tx->ni.cpu * 32)) ||
-	    readl(tx->ni.vp) || readl(tx->ni.vp + 0x1c) != readl(tx->ni.vp + 0x18)) return -EBUSY;
-	for (i = 0; i < 14; i++) tx->ni.saved[i] = readl(tx->ni.regs + tx->ni.registers[i]);
-	for (i = 0; i < 8; i++) {
-		ret = ni_access(tx, 0x1654, BIT(31) | (i * 64 + 16 + tx->ni.cpu));
-		if (ret) return ret;
-		tx->ni.arb[i] = readl(tx->ni.regs + 0x1658);
+	if (!tx->ni.regs) {
+		rtl9617c_ni_wifi_radio_detach(tx->ni.dev, tx->ni.slot);
+		return -ENOMEM;
 	}
-	for (i = 0; i < 2; i++) {
-		ret = ni_access(tx, 0x66a4, BIT(31) | (i ? 48 + tx->ni.cpu : tx->ni.eq));
-		if (ret) return ret;
-		tx->ni.attrs[i][0] = readl(tx->ni.regs + 0x66ac); tx->ni.attrs[i][1] = readl(tx->ni.regs + 0x66a8);
-	}
+	tx->ni.cpu = info.cpu;
+	tx->ni.eq = info.eq;
+	tx->ni.vp_index = info.vp;
+	tx->ni.vp = info.vp_regs;
+	tx->ni.uplink_dma = info.uplink_dma;
+	tx->ni.epp_shift = info.epp_shift ? info.epp_shift : RTL9617C_WIFI_EPP_SHIFT;
+	tx->ni.epp_base = info.epp_base;
+	memcpy(tx->ni.epp_cursors, info.epp_cursors, sizeof(tx->ni.epp_cursors));
 	tx->ni.active = true;
+	pr_info("native PE WFO slot=%u cpu=%u eq=%u vp=%u epp_shift=%u base=%08x cursor=%u\n",
+		tx->ni.slot, tx->ni.cpu, tx->ni.eq, tx->ni.vp_index,
+		tx->ni.epp_shift, info.epp_base, info.epp_cursor);
+
 	memset(tx->pe.memory + 0x11000, 0, 0xc00);
 	memset(tx->pe.memory + 0x13000, 0, 0x4000);
 	memset(tx->pe.memory + 0x19000, 0, 0x400);
@@ -293,33 +251,16 @@ static int ni_test_prepare(struct rtl_ax_tx *tx, unsigned int macid)
 	put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + 152);
 	put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + 224);
 	put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + 228);
-	writel(tx->ni.eq | 15 << 4, tx->ni.regs + tx->ni.registers[5]);
-	writel(tx->ni.profile, tx->ni.regs + tx->ni.registers[6]);
-	writel(0x00020002, tx->ni.regs + tx->ni.registers[7]);
-	writel(0, tx->ni.regs + tx->ni.registers[8]);
-	writel((RING_BYTES / 16) << 8 | 0xf2, tx->ni.regs + tx->ni.registers[9]);
-	for (i = 0; i < 8; i++) {
-		tx->ni.epp_bases[i] = readl(tx->ni.regs + tx->ni.registers[12] + i * 4);
-		tx->ni.epp_eq[i] = readl(tx->ni.regs + tx->ni.registers[10] + i * 4);
-		writel(tx->ni.profile, tx->ni.regs + tx->ni.registers[10] + i * 4);
-		writel(readl(tx->ni.regs + (0x7000 + tx->ni.cpu * 32) + i * 4), tx->ni.regs + tx->ni.registers[11] + i * 4);
-		put_unaligned_le32(readl(tx->ni.regs + tx->ni.registers[11] + i * 4), tx->pe.memory + EPP_CONSUMERS + i * 4);
-	}
+	for (i = 0; i < 8; i++)
+		put_unaligned_le32(info.epp_cursors[i], tx->pe.memory + EPP_CONSUMERS + i * 4);
 	put_unaligned_le32(0x7000 + tx->ni.cpu * 32, tx->pe.memory + PE_PROBE_MAILBOX + 456);
 	put_unaligned_le32(0x7100 + tx->ni.cpu * 32, tx->pe.memory + PE_PROBE_MAILBOX + 460);
 	put_unaligned_le32(0x6368 + tx->ni.cpu * 8, tx->pe.memory + PE_PROBE_MAILBOX + 464);
 	put_unaligned_le32(tx->ni.eq, tx->pe.memory + PE_PROBE_MAILBOX + 468);
-	put_unaligned_le32(RTL9617C_WIFI_EPP_SHIFT, tx->pe.memory + PE_PROBE_MAILBOX + 668);
-	put_unaligned_le32(readl(tx->ni.regs + tx->ni.registers[12]), tx->pe.memory + PE_PROBE_MAILBOX + 100);
-	put_unaligned_le32(readl(tx->ni.regs + tx->ni.registers[11]), tx->pe.memory + PE_PROBE_MAILBOX + 104);
+	put_unaligned_le32(tx->ni.epp_shift, tx->pe.memory + PE_PROBE_MAILBOX + 668);
+	put_unaligned_le32(info.epp_base, tx->pe.memory + PE_PROBE_MAILBOX + 100);
+	put_unaligned_le32(info.epp_cursor, tx->pe.memory + PE_PROBE_MAILBOX + 104);
 	put_unaligned_le32(macid, tx->pe.memory + PE_PROBE_MAILBOX + 108);
-	ret = attr_write(tx, tx->ni.eq, attr); if (ret) return ret;
-	ret = attr_write(tx, 48 + tx->ni.cpu, attr); if (ret) return ret;
-	for (i = 0; i < 8; i++) {
-		writel(9, tx->ni.regs + 0x1658);
-		ret = ni_access(tx, 0x1654, BIT(31) | BIT(30) | (i * 64 + 16 + tx->ni.cpu));
-		if (ret) return ret;
-	}
 	for (i = 0; i < RTL_AX_TX_RINGS; i++)
 		put_unaligned_le32(tx->producer[i], tx->pe.memory + PE_PROBE_MAILBOX + 128 + i * 4);
 	put_unaligned_le32(1, tx->pe.memory + PE_PROBE_MAILBOX + 96);
@@ -327,7 +268,6 @@ static int ni_test_prepare(struct rtl_ax_tx *tx, unsigned int macid)
 	if (ret) return ret;
 	rtl_ax_rx_pe_rpq_start(tx->rx, tx->pe.memory);
 	dma_wmb();
-	writel(readl(tx->ni.regs + 0x6108) | BIT(tx->ni.cpu), tx->ni.regs + 0x6108);
 	return 0;
 }
 
@@ -336,28 +276,27 @@ static int ni_test_remove(struct rtl_ax_tx *tx)
 	int ret;
 	u32 status;
 	unsigned int i;
+
 	if (tx->ni.route_dev) rtl_ax_tx_ni_route(tx, tx->ni.route_dev, 0);
-	if (!tx->ni.active) return 0;
+	if (!tx->ni.active) {
+		if (tx->ni.dev) { put_device(tx->ni.dev); tx->ni.dev = NULL; }
+		return 0;
+	}
 	ret = ni_test_release(tx);
-	if (!ret) return rtl_ax_tx_pause(tx);
+	if (!ret) {
+		if (tx->ni.dev) { put_device(tx->ni.dev); tx->ni.dev = NULL; }
+		return rtl_ax_tx_pause(tx);
+	}
 	/* PCIe DMA is already closed by radio teardown. Stop NI publication
 	 * before releasing the PE mailbox, its IRQ action, or the EPP memory. */
 	writel(readl(tx->ni.regs + 0x6108) & ~BIT(tx->ni.cpu), tx->ni.regs + 0x6108);
 	readl(tx->ni.regs + 0x6108);
-	writel(0, tx->ni.vp);
-	readl(tx->ni.vp);
 	ret = rtl_ax_tx_pause(tx);
 	if (ret) return ret;
 	pe_event_release(tx);
 	cancel_work_sync(&tx->ni.ps_work);
 	ret = rtl_ax_rx_pe_rpq_stop(tx->rx);
 	if (ret) return ret;
-	writel(tx->ni.vp_saved[1], tx->ni.vp + 8); writel(tx->ni.vp_saved[2], tx->ni.vp + 12);
-	writel(BIT(31) | BIT(30), tx->ni.vp + 4);
-	ret = readl_poll_timeout(tx->ni.vp + 4, status, !(status & BIT(31)), 1, 100000);
-	if (ret) return ret;
-	writel(tx->ni.vp_saved[3], tx->ni.vp + 0x64); writel(tx->ni.vp_saved[4], tx->ni.vp + 0x78);
-	writel((readl(tx->ni.dma + 0x14) & ~(3U << (tx->ni.vp_index * 2))) | (tx->ni.vp_saved[0] & (3U << (tx->ni.vp_index * 2))), tx->ni.dma + 0x14);
 	for (i = 0; i < 128; i++) {
 		u32 address = get_unaligned_le32(tx->pe.memory + 0xc400 + i * 8);
 		while (address) {
@@ -385,14 +324,12 @@ static int ni_test_remove(struct rtl_ax_tx *tx)
 			address = next;
 		}
 	}
-	ni_restore_registers(tx);
+	rtl9617c_ni_wifi_radio_detach(tx->ni.dev, tx->ni.slot);
 	if (tx->ni.route_dev) { dev_put(tx->ni.route_dev); tx->ni.route_dev = NULL; }
-	if (tx->ni.uplink_memory) dma_free_coherent(tx->dma_device, 512, tx->ni.uplink_memory, tx->ni.uplink_dma);
-	tx->ni.uplink_memory = NULL;
-	if (tx->ni.test_memory) dma_free_coherent(tx->dma_device, SZ_256K, tx->ni.test_memory, tx->ni.test_dma);
-	iounmap(tx->ni.dma); iounmap(tx->ni.regs);
-	tx->ni.active = tx->ni.vp_active = false;
-	tx->ni.test_memory = NULL; tx->ni.regs = tx->ni.dma = tx->ni.vp = NULL;
+	iounmap(tx->ni.regs);
+	tx->ni.active = tx->ni.uplink_active = false;
+	tx->ni.regs = tx->ni.vp = NULL;
+	if (tx->ni.dev) { put_device(tx->ni.dev); tx->ni.dev = NULL; }
 	return 0;
 }
 
@@ -495,7 +432,7 @@ int rtl_ax_tx_ni_peer(struct rtl_ax_tx *tx, struct net_device *netdev, unsigned 
 		ret = rtl_ax_tx_ni_route(tx, netdev, macid);
 		if (ret) return ret;
 	}
-	if (!tx->ni.uplink_memory) {
+	if (!tx->ni.uplink_active) {
 		ret = rtl_ax_tx_uplink(tx, netdev, tx->ni.route_macid, id);
 		if (ret) return ret;
 	}
@@ -562,7 +499,7 @@ int rtl_ax_tx_ni_retire_peer(struct rtl_ax_tx *tx, unsigned int macid)
 	ret = rtl_ax_tx_pause(tx);
 	if (ret) goto unlock;
 	ret = readl_poll_timeout(tx->ni.vp + 0x1c, status,
-		(status & 63) == (readl(tx->ni.vp + 0x18) & 63), 10, 100000);
+		(status & NI_UPLINK_MASK) == (readl(tx->ni.vp + 0x18) & NI_UPLINK_MASK), 10, 100000);
 	if (!ret) rtl_ax_rx_uplink_retire(tx->rx, macid);
 	ni_peer_fence(tx);
 	put_unaligned_le32(macid, tx->pe.memory + PE_PROBE_MAILBOX + 248);
@@ -588,13 +525,6 @@ unlock:
 
 int rtl_ax_tx_ni_test(struct rtl_ax_tx *tx, unsigned int macid, unsigned int tid)
 {
-	u32 status;
-	unsigned int first, sequence, i;
-	u8 destination[6];
-	u64 first_report_us = 0;
-	u64 traffic_begin = 0, traffic_elapsed;
-	u64 first_begin = 0, start_real = 0;
-	u32 first_indices[6] = {}, first_sent[6] = {}, first_recycled[6] = {};
 	int ret;
 
 	if (!tx->pe_active || macid >= 128 || tid > 7) return -EINVAL;
@@ -605,119 +535,5 @@ int rtl_ax_tx_ni_test(struct rtl_ax_tx *tx, unsigned int macid, unsigned int tid
 		mutex_unlock(&ni_test_lock);
 		return ret;
 	}
-	if (!(get_unaligned_le32(tx->pe.memory + 0xd000 + macid * 32 + 16) & BIT(16))) return -ENOLINK;
-	mutex_lock(&ni_test_lock);
-	if (tx->ni.active) {
-		if (get_unaligned_le32(tx->pe.memory + PE_PROBE_MAILBOX + 120)) { ret = -EBUSY; goto unlock; }
-		ret = ni_test_release(tx);
-		if (ret) goto unlock;
-	}
-	pr_info("native PE NI-radio peer_start_asleep=%u sleep_events=%llu wake_events=%llu\n",
-		tx->peer_asleep[macid], tx->peer_sleep_events, tx->peer_wake_events);
-	memcpy(destination, tx->pe.memory + 0xe400 + macid * 8, 6);
-	ret = wait_event_timeout(tx->key_flush_wait, READ_ONCE(tx->occupied) <= 96, msecs_to_jiffies(1000)) ? 0 : -ETIMEDOUT;
-	if (ret) goto unlock;
-	ret = rtl_ax_tx_pause(tx);
-	if (ret) goto unlock;
-	tx->ni.test_memory = dma_alloc_coherent(tx->dma_device, SZ_256K, &tx->ni.test_dma, GFP_KERNEL);
-	if (!tx->ni.test_memory) { ret = -ENOMEM; goto out; }
-	ret = ni_test_prepare(tx, macid);
-	if (ret) goto out;
-	put_unaligned_le32(1, tx->pe.memory + 0x11a00 + macid * 4);
-	WRITE_ONCE(tx->ni.route_peers[macid], true);
-	for (i = 28; i < 31; i++) put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + i * 4);
-	put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + 248);
-	tx->ni_reports = tx->ni_failed = 0;
-	put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + 300);
-	put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + 304);
-	tx->ni_first_report_ns = 0;
-	first = readl(tx->ni.vp + 0x1c) & 63;
-	tx->ni.vp_saved[0] = readl(tx->ni.dma + 0x14); tx->ni.vp_saved[1] = readl(tx->ni.vp + 8);
-	tx->ni.vp_saved[2] = readl(tx->ni.vp + 12); tx->ni.vp_saved[3] = readl(tx->ni.vp + 0x64); tx->ni.vp_saved[4] = readl(tx->ni.vp + 0x78);
-	tx->ni.vp_active = true;
-	writel(0, tx->ni.vp + 0x64);
-	writel(2, tx->ni.vp + 8); writel((u32)tx->ni.test_dma + 0x2000 + 6, tx->ni.vp + 12);
-	writel(BIT(31) | BIT(30), tx->ni.vp + 4);
-	ret = readl_poll_timeout(tx->ni.vp + 4, status, !(status & BIT(31)), 1, 100000);
-	if (ret) goto out;
-	writel((tx->ni.vp_saved[0] & ~(3U << (tx->ni.vp_index * 2))) | (1U << (tx->ni.vp_index * 2)), tx->ni.dma + 0x14);
-	writel(BIT(9), tx->ni.vp + 0x78);
-	writel(1, tx->ni.vp);
-	WRITE_ONCE(tx->ni.route_macid, macid);
-	memset(tx->ni.route_tim, 0, sizeof(tx->ni.route_tim));
-	rtl_ax_tx_open(tx);
-	traffic_begin = ktime_get_ns();
-	for (sequence = 0; sequence < PACKETS;) {
-		unsigned int batch = min(sequence ? 32U : 1U, PACKETS - sequence);
-		u64 begin;
-		for (i = 0; i < batch; i++) {
-			unsigned int slot = (first + sequence + i) & 63;
-			u8 *data = tx->ni.test_memory + 0x3000 + slot * 2048;
-			put_unaligned_le32(0, data); put_unaligned_le32(TEST_FRAME_BYTES, data + 4);
-			put_unaligned_le32(BIT(13), data + 8);
-			put_unaligned_le32(TEST_FRAME_BYTES << 15 | 16U << 9 | (16U + tx->ni.cpu) << 3 | BIT(29) | tid, data + 12);
-			memcpy(data + 16, destination, 6);
-			memcpy(data + 22, "\x02\x57\x46\x4e\x45\x01\x88\xb5", 8);
-			memcpy(data + 30, "TYFPE-NI", 8);
-			put_unaligned_be32(sequence + i, data + 38);
-			memset(data + 42, (sequence + i) & 255, TEST_FRAME_BYTES - 26);
-			put_unaligned_le32((u32)tx->ni.test_dma + 0x3000 + slot * 2048, tx->ni.test_memory + 0x2000 + slot * 8);
-			put_unaligned_le32(0x61000002U | ((TEST_FRAME_BYTES + 16) << 8), tx->ni.test_memory + 0x2004 + slot * 8);
-		}
-		dma_wmb();
-		begin = ktime_get_ns();
-		if (!sequence) { first_begin = begin; start_real = ktime_get_real_ns(); }
-		writel((first + sequence + batch) & 63, tx->ni.vp + 0x18); writel(1, tx->ni.vp + 0x68);
-		ret = readl_poll_timeout(tx->ni.vp + 0x1c, status, (status & 63) == ((first + sequence + batch) & 63), 10, 100000);
-		if (ret) break;
-		if (!sequence) {
-			for (i = 0; i < 6; i++) {
-				first_indices[i] = tx->io->read32(tx->io->ctx, 0x121c);
-				first_sent[i] = get_unaligned_le32(tx->pe.memory + PE_PROBE_MAILBOX + 112);
-				first_recycled[i] = get_unaligned_le32(tx->pe.memory + PE_PROBE_MAILBOX + 116);
-				if (first_recycled[i]) break;
-				if (i < 5) msleep(100);
-			}
-			ret = i < 6 ? 0 : -ETIMEDOUT;
-		} else
-			ret = read_poll_timeout(get_unaligned_le32, status, status == sequence + batch,
-				10, 500000, false, tx->pe.memory + PE_PROBE_MAILBOX + 116);
-		if (ret) break;
-		if (!sequence) first_report_us = div_u64(ktime_get_ns() - begin, 1000);
-		sequence += batch;
-	}
-	traffic_elapsed = ktime_get_ns() - traffic_begin;
-	pr_info("native PE NI-radio stress frames=%u bytes=%u elapsed_ns=%llu Kbps=%llu\n",
-		sequence, sequence * TEST_FRAME_BYTES, traffic_elapsed,
-		div_u64((u64)sequence * TEST_FRAME_BYTES * 8000, div_u64(traffic_elapsed, 1000)));
-	pr_info("native PE NI-radio start_real_ns=%llu first_ARM_RPQ_us=%lld samples_RPQ=%08x,%08x,%08x,%08x,%08x,%08x sent=%u,%u,%u,%u,%u,%u recycled=%u,%u,%u,%u,%u,%u\n",
-		start_real, tx->ni_first_report_ns ? (s64)(tx->ni_first_report_ns - first_begin) / 1000 : -1LL,
-		first_indices[0], first_indices[1], first_indices[2], first_indices[3], first_indices[4], first_indices[5],
-		first_sent[0], first_sent[1], first_sent[2], first_sent[3], first_sent[4], first_sent[5],
-		first_recycled[0], first_recycled[1], first_recycled[2], first_recycled[3], first_recycled[4], first_recycled[5]);
-	pr_info("native PE NI-radio MACID=%u destination=%pM first_single_packet_RPQ_us=%llu report_cfg=%08x\n",
-		macid, destination, first_report_us, tx->io->read32(tx->io->ctx, 0x9414));
-	pr_info("native PE NI-radio result=%d sent=%u recycled=%u pending=%u reports=%llu failed=%llu EPP=%u/%u inactive=%u Cause=%08x EPC=%08x\n",
-		ret, get_unaligned_le32(tx->pe.memory + PE_PROBE_MAILBOX + 112),
-		get_unaligned_le32(tx->pe.memory + PE_PROBE_MAILBOX + 116),
-		get_unaligned_le32(tx->pe.memory + PE_PROBE_MAILBOX + 120), ni_reports(tx), ni_failed(tx),
-		readl(tx->ni.regs + tx->ni.registers[11]), readl(tx->ni.regs + (0x7000 + tx->ni.cpu * 32)), readl(tx->ni.regs + 0x6328 + tx->ni.eq * 4) & 0x3fff,
-		get_unaligned_le32(tx->pe.memory + PE_PROBE_MAILBOX + 20),
-		get_unaligned_le32(tx->pe.memory + PE_PROBE_MAILBOX + 24));
-out:
-	/* Keep the probe and EPP ring owned if hardware still holds a radio WP. */
-	if (get_unaligned_le32(tx->pe.memory + PE_PROBE_MAILBOX + 120)) goto unlock;
-	if (tx->ni.active && readl(tx->ni.regs + (0x7000 + tx->ni.cpu * 32)) != readl(tx->ni.regs + tx->ni.registers[11])) goto unlock;
-	WRITE_ONCE(tx->ni.route_macid, 0);
-	WRITE_ONCE(tx->ni.route_peers[macid], false);
-	cancel_work_sync(&tx->ni.ps_work);
-	ni_test_buffered(tx, macid, false);
-	{
-		int cleanup = ni_test_release(tx);
-		if (!ret) ret = cleanup;
-	}
-unlock:
-	mutex_unlock(&ni_test_lock);
-	return ret;
+	return -EOPNOTSUPP;
 }
-

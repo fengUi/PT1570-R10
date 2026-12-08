@@ -175,8 +175,6 @@ static int rtl_ax_track_parse(char *text, struct rtl_ax_power_stage *power)
 int rtl_ax_power_inputs_load(struct device *dev, unsigned int chip,
 			     struct rtl_ax_power_inputs *inputs)
 {
-	const char *family = chip == RTL_AX_8852C ? "rtl8852ce" : "rtl8192xbe";
-	const char *fem = chip == RTL_AX_8852C ? "RTK66587_BPF" : "RTK66287";
 	const char *names[] = {"TXPWR_ByRate.txt", "TXPWR_TrackTSSI.txt"};
 	unsigned int stage, table;
 	char name[128];
@@ -192,8 +190,7 @@ int rtl_ax_power_inputs_load(struct device *dev, unsigned int chip,
 			char *text;
 			int ret;
 
-			snprintf(name, sizeof(name), "realtek/tyfza1/%s/RFE54/%s%s%s",
-				 family, stage ? fem : "", stage ? "/" : "", names[table]);
+			snprintf(name, sizeof(name), "%s/%s", rtl_ax_fw_dir(chip, stage), names[table]);
 			ret = request_firmware(&fw, name, dev);
 			if (ret)
 				return ret;
@@ -267,8 +264,8 @@ int rtl_ax_power_verify(const struct rtl_ax_io *io, struct rtl_ax_power_hardware
 	}
 	if ((io->read32(io->ctx, 0xd204) & 0x000fffff) != state->offset_mode)
 		goto mismatch;
-	if ((io->read32(io->ctx, 0xd208) & 0x00300000) != 0x00300000 ||
-	    !(io->read32(io->ctx, 0xd21c) & 0x00040000))
+	if ((io->read32(io->ctx, 0xd208) & 0x00300000) ||
+	    (io->read32(io->ctx, 0xd21c) & 0x00040000))
 		goto mismatch;
 	return 0;
 
@@ -288,9 +285,32 @@ int rtl_ax_power_apply(const struct rtl_ax_io *io, unsigned int chip,
 	u32 offset_mode = 0;
 
 	state->applied = false;
-	for (i = 0; i < limits->regulations; i++)
-		if (!strncmp(limits->regulation[i], country, 2) && !limits->regulation[i][2])
-			regulation = limits->regulation[i];
+	/* Stock firmware drives FCC TXPWR_LMT and disables regdb clipping while
+	 * still advertising country_code=CN; honor explicit low (<20dBm) limits. */
+	if (rtl_ax_stock_power && max_dbm >= 20) {
+		for (i = 0; i < limits->regulations; i++)
+			if (!strcmp(limits->regulation[i], "FCC")) {
+				regulation = limits->regulation[i];
+				break;
+			}
+		if (max_dbm < 30)
+			max_dbm = 30;
+	}
+	if (!strcmp(regulation, "WW")) {
+		for (i = 0; i < limits->exceptions; i++)
+			if (!strncmp(limits->exception[i].country, country, 2) &&
+			    limits->exception[i].regulation < limits->regulations) {
+				regulation = limits->regulation[limits->exception[i].regulation];
+				break;
+			}
+	}
+	if (!strcmp(regulation, "WW")) {
+		for (i = 0; i < limits->regulations; i++)
+			if (!strncmp(limits->regulation[i], country, 2) && !limits->regulation[i][2]) {
+				regulation = limits->regulation[i];
+				break;
+			}
+	}
 	strscpy(state->regulation, regulation, sizeof(state->regulation));
 	state->bandwidth = bandwidth;
 	for (i = 0; i < 12; i++)
@@ -423,12 +443,13 @@ int rtl_ax_power_apply(const struct rtl_ax_io *io, unsigned int chip,
 	rtl_ax_update32(io, 0xd204, 0x000fffff, offset_mode);
 	if ((io->read32(io->ctx, 0xd204) & 0x000fffff) != offset_mode)
 		return -EIO;
-	/* Actual mac_write_pwr_limit_en@21e954: limits and RU limits only
-	 * participate in power selection when these SCC MAC0 bits are set. */
-	rtl_ax_update32(io, 0xd208, 0x00300000, 0x00300000);
-	rtl_ax_update32(io, 0xd21c, 0x00040000, 0x00040000);
-	if ((io->read32(io->ctx, 0xd208) & 0x00300000) != 0x00300000 ||
-	    !(io->read32(io->ctx, 0xd21c) & 0x00040000))
+	/* TYFZA1/PT1570-R10 stock power_limit MIB defaults to 0. Enabling
+	 * these optional limit bits clips 5G HE80 below the board ByRate
+	 * targets and firmware clears d21c[18], breaking verify/get_txpower. */
+	rtl_ax_update32(io, 0xd208, 0x00300000, 0);
+	rtl_ax_update32(io, 0xd21c, 0x00040000, 0);
+	if ((io->read32(io->ctx, 0xd208) & 0x00300000) ||
+	    (io->read32(io->ctx, 0xd21c) & 0x00040000))
 		return -EIO;
 	rtl_ax_tx_shape_zero(io, chip);
 	state->offset_mode = offset_mode;

@@ -10,17 +10,15 @@ struct rtl_ax_ref_power {
 };
 
 static inline void rtl_ax_ref_power_start(const struct rtl_ax_io *io,
-	struct rtl_ax_ref_power *state)
+	unsigned int chip, struct rtl_ax_ref_power *state)
 {
 	static const u32 address[4] = { 0x5804, 0x5808, 0x7804, 0x7808 };
+	unsigned int base_code = (chip == RTL_AX_8192XB && !rtl_ax_xb_rfe54) ? 39 : 33;
 	unsigned int i;
 
-	/* Actual ref_power_to_struct_C@320f18/XB@3485c4 RFE54:
-	 * path offset0, base code33, TSSI16dBm code300, OFDM/CCK ref0.
-	 * mac_write_pwr_ref@21e884 writes two9-bit zero refs inD200.
-	 * BB_C@2e75a8/XB@2f1b7c computes264 powerCW and172 TSSI_CW.
-	 * Both write the same27-bit OFDM/CCK value for paths A/B. */
-	state->power_cw = 33 * 8;
+	/* Stock PT1570-R10: C RFE54 uses base_code 33 (0x2b21000),
+	 * XB RFE50 uses base_code 39 (0x2b27000). */
+	state->power_cw = base_code * 8;
 	state->tssi_cw = 300 - 128;
 	state->bb_word = (u32)state->tssi_cw << 18 | (u32)state->power_cw << 9;
 	rtl_ax_update32(io, 0xd200, 0x0ffffc00, 0);

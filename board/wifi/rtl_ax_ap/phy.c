@@ -179,8 +179,6 @@ void rtl_ax_phy_release(struct rtl_ax_phy_inputs *inputs)
 
 int rtl_ax_phy_load(struct device *dev, unsigned int chip, struct rtl_ax_phy_inputs *inputs)
 {
-	const char *family = chip == RTL_AX_8852C ? "rtl8852ce" : "rtl8192xbe";
-	const char *fem = chip == RTL_AX_8852C ? "RTK66587_BPF" : "RTK66287";
 	const char *names[] = { "PHY_REG.txt", "PHY_REG_GAIN.txt", "RadioA.txt", "RadioB.txt" };
 	unsigned int stage, id;
 	char name[128];
@@ -189,8 +187,7 @@ int rtl_ax_phy_load(struct device *dev, unsigned int chip, struct rtl_ax_phy_inp
 	inputs->chip = chip;
 	for (stage = 0; stage < RTL_AX_PHY_STAGES; stage++)
 		for (id = 0; id < RTL_AX_PHY_TABLES; id++) {
-			snprintf(name, sizeof(name), "realtek/tyfza1/%s/RFE54/%s%s%s",
-				 family, stage ? fem : "", stage ? "/" : "", names[id]);
+			snprintf(name, sizeof(name), "%s/%s", rtl_ax_fw_dir(chip, stage), names[id]);
 			ret = rtl_ax_phy_read_table(dev, name, &inputs->table[stage][id]);
 			if (ret) {
 				rtl_ax_phy_release(inputs);

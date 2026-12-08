@@ -42,6 +42,19 @@ struct rtl_ax_phy_commands {
 
 int rtl_ax_phy_load(struct device *dev, unsigned int chip, struct rtl_ax_phy_inputs *inputs);
 void rtl_ax_phy_release(struct rtl_ax_phy_inputs *inputs);
+
+extern bool rtl_ax_xb_rfe54;
+
+static inline const char *rtl_ax_fw_dir(unsigned int chip, unsigned int stage)
+{
+	if (chip == RTL_AX_8852C)
+		return stage ? "realtek/tyfza1/rtl8852ce/RFE54/RTK66587_BPF_YH1570" :
+			       "realtek/tyfza1/rtl8852ce/RFE54";
+	if (rtl_ax_xb_rfe54)
+		return "realtek/tyfza1/rtl8192xbe/RFE54";
+	return stage ? "realtek/tyfza1/rtl8192xbe/RFE50/PON_2G" :
+		       "realtek/tyfza1/rtl8192xbe/RFE50";
+}
 void rtl_ax_phy_bb_apply(const struct rtl_ax_io *io, const struct rtl_ax_phy_inputs *inputs,
 			enum rtl_ax_phy_stage stage);
 void rtl_ax_phy_bb_reset(const struct rtl_ax_io *io, unsigned int chip);

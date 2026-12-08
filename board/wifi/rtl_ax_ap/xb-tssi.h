@@ -5,6 +5,8 @@
 #include "board-cal.h"
 #include "xb-tssi-program.h"
 
+extern bool rtl_ax_xb_rfe54;
+
 struct rtl_ax_xb_tssi {
 	bool input_ready, ready;
 	s8 curves[2][2][30];
@@ -70,6 +72,74 @@ static inline void rtl_ax_xb_tssi_meter(const struct rtl_ax_io *io,
 	state->operations += 22;
 }
 
+static inline void rtl_ax_xb_tssi_ifem_step(const struct rtl_ax_io *io,
+	unsigned int step, struct rtl_ax_xb_tssi *state)
+{
+	static const u16 slope_regs[] = {
+		0x5834, 0x5854, 0x5824, 0x582c,
+		0x583c, 0x5844, 0x584c, 0x585c,
+	};
+	unsigned int path, i;
+	u32 p13;
+
+	if (rtl_ax_xb_rfe54)
+		return;
+	if (step == 2 || step == 12) {
+		p13 = (step >= 11) ? 0x2000 : 0;
+		rtl_ax_channel_field(io, 0x5814 + p13, 0x01ffffff, 0x0026d000);
+		rtl_ax_channel_field(io, 0x5814 + p13, 0xf8000000, 0);
+		rtl_ax_channel_field(io, 0x581c + p13, 0x3fffffff, 0x3dc80280);
+		rtl_ax_channel_field(io, 0x580c + p13, BIT(28), 1);
+		rtl_ax_channel_field(io, 0x580c + p13, BIT(30), 1);
+		rtl_ax_channel_field(io, 0x5834 + p13, 0x3fffffff, 0x000115f2);
+		rtl_ax_channel_field(io, 0x5838 + p13, 0x7fffffff, 0x00000121);
+		rtl_ax_channel_field(io, 0x5854 + p13, 0x3fffffff, 0x000115f2);
+		rtl_ax_channel_field(io, 0x5858 + p13, 0x7fffffff, 0x00000121);
+		rtl_ax_channel_field(io, 0x58d8 + p13, 0xffffffff, 0x8008016c);
+		state->operations += 10;
+	} else if (step == 4 || step == 14) {
+		p13 = (step >= 11) ? 0x2000 : 0;
+		rtl_ax_channel_field(io, 0x5814 + p13, BIT(13), 1);
+		rtl_ax_channel_field(io, 0x5814 + p13, 0x003c0000, 6);
+		state->operations += 2;
+	} else if (step == 8 || step == 18) {
+		path = step >= 11 ? 1 : 0;
+		p13 = path << 13;
+		rtl_ax_channel_field(io, 0x5634 + p13, 0x000ffc00, path ? 0x005 : 0x006);
+		rtl_ax_channel_field(io, 0x5634 + p13, 0x3ff00000, path ? 0x01d : 0x01e);
+		rtl_ax_channel_field(io, 0x5638 + p13, 0x000003ff, path ? 0x02b : 0x02c);
+		rtl_ax_channel_field(io, 0x5638 + p13, 0x000ffc00, path ? 0x0a0 : 0x09b);
+		rtl_ax_channel_field(io, 0x5640 + p13, 0x000ffc00, path ? 0x005 : 0x006);
+		rtl_ax_channel_field(io, 0x5640 + p13, 0x3ff00000, path ? 0x01d : 0x01e);
+		rtl_ax_channel_field(io, 0x5644 + p13, 0x000003ff, path ? 0x02b : 0x02c);
+		rtl_ax_channel_field(io, 0x5644 + p13, 0x000ffc00, path ? 0x0a0 : 0x09b);
+		state->operations += 8;
+	} else if (step == 9 || step == 19) {
+		p13 = (step >= 11) ? 0x2000 : 0;
+		rtl_ax_channel_field(io, 0x580c + p13, BIT(28), 1);
+		rtl_ax_channel_field(io, 0x580c + p13, BIT(30), 1);
+		for (i = 0; i < ARRAY_SIZE(slope_regs); i++) {
+			u32 r0 = slope_regs[i] + p13;
+
+			rtl_ax_channel_field(io, r0, 0x0003ffff, 0x115f2);
+			rtl_ax_channel_field(io, r0, 0x3ffc0000, 0);
+			rtl_ax_channel_field(io, r0 + 4, 0x00000fff, 0x121);
+			rtl_ax_channel_field(io, r0 + 4, 0x003ff000, 0);
+		}
+		state->operations += 2 + ARRAY_SIZE(slope_regs) * 4;
+	} else if (step == 21) {
+		for (path = 0; path < 2; path++) {
+			p13 = path << 13;
+			rtl_ax_channel_field(io, 0x5818 + p13, BIT(28), 0);
+			rtl_ax_channel_field(io, 0x58e8 + p13, 0x0000003f, 0x07);
+			rtl_ax_channel_field(io, 0x5820 + p13, BIT(31), 0);
+			rtl_ax_channel_field(io, 0x5820 + p13, BIT(31), 1);
+			rtl_ax_channel_field(io, 0x5818 + p13, BIT(28), 1);
+		}
+		state->operations += 10;
+	}
+}
+
 static inline int rtl_ax_xb_tssi_start(const struct rtl_ax_io *io,
 	const struct rtl_ax_board_cal *cal, struct rtl_ax_xb_tssi *state)
 {
@@ -100,6 +170,7 @@ static inline int rtl_ax_xb_tssi_start(const struct rtl_ax_io *io,
 			}
 			state->operations++;
 		}
+		rtl_ax_xb_tssi_ifem_step(io, step, state);
 	}
 	for (path = 0; path < 2; path++) {
 		state->track_readback[path] = io->read32(io->ctx, (0x5818 + path * 0x2000) | 0x10000);

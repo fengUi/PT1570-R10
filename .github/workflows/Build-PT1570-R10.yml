@@ -7,6 +7,9 @@ name: Build PT1570-R10 (rtl9617c FIT)
 # ================================================================
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       source_ref:
@@ -65,14 +68,14 @@ env:
   # 注意：必须用 inputs.*（布尔上下文）。github.event.inputs.* 是字符串，
   # 字符串 'true' == true 在 GitHub 表达式里按数值比较（'true'->NaN）恒为 false，
   # 曾导致 Release 步骤永远被 skip。
-  UPLOAD_RELEASE: ${{ github.event.inputs.upload_release == 'true' && 'true' || 'false' }}
+  UPLOAD_RELEASE: ${{ (github.event_name != 'workflow_dispatch' || github.event.inputs.upload_release == 'true') && 'true' || 'false' }}
   # Release 是"滚动"语义（tag 固定），而产物文件名带时间戳 ->
   # softprops 只覆盖同名附件，旧的 *-squashfs-sysupgrade-<时间>.itb 会一直堆着。
   # 这里在发布成功后按"本次产物清单"反删其余附件，保证 Release 里只有最新一套。
-  PRUNE_RELEASE: ${{ github.event.inputs.prune_release == 'true' && 'true' || 'false' }}
+  PRUNE_RELEASE: ${{ (github.event_name != 'workflow_dispatch' || github.event.inputs.prune_release == 'true') && 'true' || 'false' }}
   # 默认不编 initramfs-recovery：它要单独再编一遍内核，约多花 8 分钟。
   # 需要救砖镜像时在 Run workflow 里勾上即可。
-  BUILD_INITRAMFS: ${{ github.event.inputs.build_initramfs == 'true' && 'true' || 'false' }}
+  BUILD_INITRAMFS: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.build_initramfs == 'true') && 'true' || 'false' }}
   # ccache：命中后 kernel / 用户态包基本不用重编，是最省时间的一层缓存。
   # 目录由 rules.mk 决定：CONFIG_CCACHE_DIR 为空 -> $(TOPDIR)/.ccache，
   # 也就是 <源码根>/.ccache（不是 staging_dir）。下面三处都缓存，兜住上游改默认值。

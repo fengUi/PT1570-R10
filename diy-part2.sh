@@ -447,10 +447,10 @@ for bad in kmod-mac80211 kmod-cfg80211 kmod-mt7915e kmod-mt76-core \
 done
 echo "  OK   无 mediatek/openwrt_one 残留包"
 
-# WiFi 驱动 overlay 核验：PE 头必须是已 revert 的参考版（4076 words）
+# WiFi 驱动 overlay 核验：PE 头必须是已适配 WFO (64B headroom + 1024 VP + CPU4/5) 的 4076-word 版本
 DST=target/linux/rtl9617c/files-6.18/drivers/net/wireless/realtek/rtl_ax_ap
 got=$(md5sum "$DST/pe-tx-code.h" | cut -d' ' -f1)
-[ "$got" = "7eb49893f43b897bf03fa82ae2323984" ] \
+[ "$got" = "7d260ee18eae9a7fc9ccad72d2e67031" ] \
   || fail "pe-tx-code.h md5=$got，参考版 PE 程序未生效"
 echo "  OK   rtl_ax_ap = PT1570 verified version"
 
