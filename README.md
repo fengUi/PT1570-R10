@@ -64,7 +64,7 @@
 │   ├── etc/uci-defaults/97-pt1570-r10-wifi24   # 2.4G 首启兜底：country/启用/不隐藏（见 §6）
 │   ├── etc/uci-defaults/98-pt1570-r10-wifi-stability  # 断流缓解：不踢空闲终端 + country（见 FAQ）
 │   ├── etc/uci-defaults/99-pt1570-fit          # 时区/主机名/FIT 接线兜底
-│   └── lib/firmware/realtek/tyfza1/            # WiFi AP 固件 + 70 张射频表（RFE50 + RFE54）
+│   └── lib/firmware/realtek/tyfza1/            # WiFi AP 固件 + 82 张射频表（RFE50 + RFE54 + YH1570）
 ├── board/
 │   ├── dts/rtl9617c-pt1570-r10.dts  # R10 板级 DTS（基于新上游 rtk-taurus.dtsi）
 │   ├── dts/rtl9617c-tyfza1-4ge.dts  # 上游缺失的 4GE 板型（未真机验证）
@@ -72,16 +72,16 @@
 │   ├── devices/tyfza1-4ge.mk.inc    # 4GE 的 Device 定义片段
 │   ├── kernel/                      # 新上游缺失的内核适配层：901/902/903 patch、tyfza1 LED、
 │   │                                # rtl9617c-wifi.h（上游存在时只合并宏）、tyfza1-led.h、modules.mk
-│   └── wifi/rtl_ax_ap/              # 已真机验证的驱动全套（PE IRAM revert；已移除 compat.c）
+│   └── wifi/rtl_ax_ap/              # 已真机验证的驱动全套（WFO 64B headroom + 2.4G 校准/速率/扫描完善）
 ├── scripts/
 │   ├── apply-board.sh               # 注入 DTS + Device + board.d case + 内核适配层
 │   ├── overlay-wifi-driver.sh       # 整套替换驱动（含 pe-tx-code.h md5 强校验）
 │   ├── patch-upstream.sh            # 上游修补：WiFi 固件校验 + fitblk 上限（旧树 factory/xram 代码已删）
 │   ├── preflight.sh                 # 静态自检，编译前跑，任何 FAIL 立即终止
-│   ├── verify-rf-tables.py          # 70 张表逐字段模拟驱动解析器
+│   ├── verify-rf-tables.py          # 82 张表逐字段模拟驱动解析器
 │   └── verify-fit-boot.py           # 产物 FIT 结构 + bootargs 可启动性校验
 ├── .github/workflows/
-│   └── Build-PT1570-R10.yml         # 唯一 workflow（32 步）
+│   └── Build-PT1570-R10.yml         # 唯一 workflow（支持 push main 自动编译 + 手动触发）
 ```
 
 > 仓库不依赖 `.gitattributes` / `.gitignore`：换行由 workflow 的
@@ -93,7 +93,17 @@
 
 ---
 
-## 4. 上游与致谢
+## 4. Wi-Fi 修复与自动编译更新说明（2026-12-08）
+
+- **5G 射频表与发射功率修复**：新增 PT1570-R10 专属 5G 射频表 `RTK66587_BPF_YH1570`（射频表增至 82 张）；`power-tables.c` 默认启用 `stock_power=true`（对齐原厂 FCC `TXPWR_LMT`、取消 regdb 截断），并移除会压低 5G HE80 功率并导致校验异常的 `0xd208` / `0xd21c` 限功率 bit。
+- **2.4G（RTL8192XB）校准与晶振适配**：`pci.c` 默认开启 `independent_xtal=true`、新增 `xb_rfe54` 参数并更新 `tssi-thermal-2g.bin`；补全 `xb-dpk.h`、`xb-gapk.h`、`xb-op5k.h`、`xb-tssi.h`、`cfo.h`、`dig-runtime.h` 校准与动态增益链路。
+- **WFO 硬件加速与系统调度优化**：`pe-tx-code.h` 升级为 WFO 适配版（`64B headroom + 1024 VP + CPU4/5`，MD5 `7d260ee18eae9a7fc9ccad72d2e67031`）；`apply-board.sh` 为 `rtl_ax_ap` 启用 RFS `rps_flow_cnt` 多核收包分发，并将 `rtl9617c-cpu` 的 `schedutil` 调频延迟由 `100000` 降至 `20000` 微秒。
+- **速率自适应、扫描与 DFS 完善**：新增 `rate-report.h`、`physts.h`、`scan.h`、`dfs.h`，完善 PPDU 信号/RSSI 采样、Beamformee（`bfee`）状态、扫描帧匹配及 DFS/ACI 报告，并移除 `rx.c` 中的调试抓包开销。
+- **自动编译**：`.github/workflows/Build-PT1570-R10.yml` 已开启 `push` 到 `main` 分支自动编译并滚动发布 Release（同时保留 `workflow_dispatch` 手动触发）。
+
+---
+
+## 5. 上游与致谢
 
 ### 上游基座（2026-11-30 起）
 
