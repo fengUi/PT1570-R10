@@ -335,7 +335,7 @@ jobs:
           set -e
           T="$GITHUB_WORKSPACE/files/lib/firmware/realtek/tyfza1"
           n=$(find "$T" -name '*.txt' | wc -l)
-          [ "$n" = 70 ] || { echo "::error::射频表数量 $n != 70"; exit 1; }
+          [ "$n" = 82 ] || { echo "::error::射频表数量 $n != 82"; exit 1; }
           python3 "$GITHUB_WORKSPACE/scripts/verify-rf-tables.py" "$T"
           echo "RF_TABLES_OK=True files=$n"
 
