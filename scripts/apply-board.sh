@@ -197,7 +197,8 @@ led_case = '''youhua,pt1570-r10)
     ucidef_set_led_netdev "lan3" "LAN3" "LED_EPHY2" "lan3"
     ucidef_set_led_netdev "lan4" "LAN4" "LED_EPHY3" "lan4"
 \t;;
-tianyi,tyfza1-4ge)
+'''
+led_4ge = '''tianyi,tyfza1-4ge)
     ucidef_set_led_netdev "wan" "WAN" "LED_PPP_G" "wan" "link tx rx"
     ucidef_set_led_netdev "lan1" "LAN1" "LED_EPHY0" "lan1"
     ucidef_set_led_netdev "lan2" "LAN2" "LED_EPHY1" "lan2"
@@ -207,28 +208,31 @@ tianyi,tyfza1-4ge)
 '''
 text = leds.read_text(encoding='utf-8')
 if 'youhua,pt1570-r10)' not in text:
-    anchor = 'tianyi,tyfza1-2p5g)'
+    anchor = 'case "$board" in\n'
     if text.count(anchor) != 1:
-        raise SystemExit('ERROR: 01_leds 锚点 tianyi,tyfza1-2p5g 命中 %d 次' % text.count(anchor))
-    text = text.replace(anchor, led_case + anchor, 1)
+        raise SystemExit('ERROR: 01_leds 锚点 case "$board" in 命中 %d 次' % text.count(anchor))
+    inject = led_case + ('' if 'tianyi,tyfza1-4ge' in text else led_4ge)
+    text = text.replace(anchor, anchor + inject, 1)
     leds.write_text(text, encoding='utf-8')
-    print('01_leds: R10/4GE cases injected')
+    print('01_leds: R10 case injected')
 
 net_case = '''\tyouhua,pt1570-r10)
 \t\tucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "pon0"
 \t\t;;
-\ttianyi,tyfza1-4ge)
+'''
+net_4ge = '''\ttianyi,tyfza1-4ge)
 \t\tucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "pon0"
 \t\t;;
 '''
 text = network.read_text(encoding='utf-8')
 if 'youhua,pt1570-r10)' not in text:
-    anchor = '\ttianyi,tyfza1-2p5g)'
+    anchor = '\tcase "$board" in\n'
     if text.count(anchor) != 1:
-        raise SystemExit('ERROR: 02_network 锚点 tianyi,tyfza1-2p5g 命中 %d 次' % text.count(anchor))
-    text = text.replace(anchor, net_case + anchor, 1)
+        raise SystemExit('ERROR: 02_network 锚点 case "$board" in 命中 %d 次' % text.count(anchor))
+    inject = net_case + ('' if 'tianyi,tyfza1-4ge' in text else net_4ge)
+    text = text.replace(anchor, anchor + inject, 1)
     network.write_text(text, encoding='utf-8')
-    print('02_network: R10/4GE cases injected')
+    print('02_network: R10 case injected')
 PY
 
 # ---- 3b/6. Wi-Fi RFS (rtl_ax_ap) 与 schedutil 调频延迟优化 ----
