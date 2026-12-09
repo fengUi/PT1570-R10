@@ -7,7 +7,11 @@ set -euo pipefail
 
 # ---- 失败诊断 ----------------------------------------------------
 # 断言失败时输出 GitHub 注解（::error::），run 页面顶部直接能看到原因，
-# 不用翻几千行日志；ERR trap 兜住"没预想到会失败"的命令（如 make defconfig）。
+# 不用翻几千行日志；ERR trap 兜住"没预想到会失败"的命令（如 for sym in $REMOVED_PKGS; do
+  sed -i "/^CONFIG_PACKAGE_${sym}=/d; /^# CONFIG_PACKAGE_${sym} is not set$/d" .config
+  echo "# CONFIG_PACKAGE_${sym} is not set" >> .config
+done
+make defconfig）。
 # 注意 fail 里的 exit 不触发 ERR trap，所以不会重复报错。
 fail() { echo "::error::diy-part2: $*" >&2; exit 1; }
 trap 'rc=$?; [ "$rc" -eq 0 ] || echo "::error::diy-part2 意外失败 rc=$rc：$BASH_COMMAND" >&2' ERR
@@ -44,18 +48,19 @@ ASSETS="${ASSETS:-$GITHUB_WORKSPACE}"
 ALL_DEVICES="youhua_pt1570_r10 tianyi_tyfza1_2p5g tianyi_tyfza1_4ge youhua_pt1500_h10_2p5g"
 # defconfig 容易丢弃的包：先重新断言，硬断言阶段再复核同一份清单。
 CORE_PKGS="rtl9617c-pon-control luci-app-rtl9617c-pon luci-app-rtl9617c-qos-v2 \
-           kmod-rtl-ax-ap luci-ssl uhttpd fitblk tailscale \
-           luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
-           luci-app-samba4 samba4-server vsftpd \
-           luci-app-upnp miniupnpd-nftables luci-app-wol \
-           luci-theme-fluent luci-i18n-fluent-zh-cn \
+           kmod-rtl-ax-ap luci-ssl uhttpd fitblk \
            honk luci-app-honk luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn \
            vmlinux-btf-builtin kmod-veth kmod-sched-bpf \
            kmod-nft-queue kmod-nfnetlink-queue v2ray-geoip v2ray-geosite"
 # 只在硬断言阶段复核的包（不参与重新断言，避免掩盖 defconfig 的丢包问题）。
 EXTRA_PKGS="luci-theme-argon luci-i18n-argon-config-zh-cn \
-            kmod-fs-ext4 kmod-fs-vfat kmod-nls-utf8 kmod-usb-storage \
-            kmod-usb-storage-uas wpad-mesh-openssl"
+            wpad-mesh-openssl"
+REMOVED_PKGS="tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn kmod-tun \
+              luci-app-samba4 samba4-server wsdd2 avahi-daemon vsftpd \
+              luci-app-upnp miniupnpd-nftables luci-app-wol \
+              luci-theme-fluent luci-i18n-fluent-zh-cn \
+              block-mount kmod-fs-ext4 kmod-fs-vfat kmod-nls-utf8 \
+              kmod-usb-storage kmod-usb-storage-uas"
 # 去掉可能混进来的 CR / 首尾空白（2026-11-30 首跑教训：这类不可见字符会让
 # 下面的白名单 case 仍然命中、精确比较却全部失配，最后表现成"启用了 0 个机型"）。
 PROFILE="$(printf '%s' "${TARGET_MODEL:-youhua_pt1570_r10}" \
@@ -174,37 +179,30 @@ if grep -qE "htmode='?[A-Z]+[0-9]+|channel='?[0-9]+" "$WIFI24"; then
 fi
 echo "✅ 2.4G 开机兜底脚本就位：$WIFI24"
 
-echo "---- [1d/7] Fluent 主题（拉库编译，锁定 v1.0.9） ----"
-# ---- 1d. luci-theme-fluent：从上游源码构建 ----
-# 锁定 tag v1.0.9 解引用后的 commit：该 commit 的 package/ 下只有主题一个包，
-# 依赖仅 +luci-base（main 分支后加了 +flock，本环境无 flock 包会导致 defconfig
-# 丢包，故不追 main）。上游打 v1.0.9 标签时 Makefile 忘了 bump，仍是 1.0.8，
-# 所以版本断言写 1.0.8 是对的；升级主题只改 FLUENT_SHA。
-FLUENT_REPO="${FLUENT_REPO:-https://github.com/LazuliKao/luci-theme-fluent}"
-FLUENT_SHA="${FLUENT_SHA:-bd52cc181baa54b194f4cd3e34810aa3d8e37f50}"
-FPKG=package/luci-theme-fluent
-if [ ! -f "$FPKG/Makefile" ]; then
-  rm -rf "$FPKG" .fluent-src
-  for i in 1 2 3; do
-    git clone -q "$FLUENT_REPO" .fluent-src && break
-    echo "  clone 第 $i 次失败，重试…"; rm -rf .fluent-src; sleep 5
-    [ "$i" = 3 ] && fail "Fluent 主题仓库克隆失败（$FLUENT_REPO）"
-  done
-  git -C .fluent-src checkout -q "$FLUENT_SHA" \
-    || fail "Fluent checkout $FLUENT_SHA 失败（上游仓库被改写？）"
-  [ "$(git -C .fluent-src rev-parse HEAD)" = "$FLUENT_SHA" ] \
-    || fail "Fluent 源码不在锁定的 commit $FLUENT_SHA"
-  cp -a .fluent-src/package/luci-theme-fluent "$FPKG" 2>/dev/null \
-    || { mkdir -p package && cp -a .fluent-src/package/luci-theme-fluent "$FPKG"; }
-  rm -rf .fluent-src
-fi
-grep -q '^PKG_NAME:=luci-theme-fluent$' "$FPKG/Makefile" \
-  || fail "$FPKG/Makefile 不是 luci-theme-fluent"
-grep -q '^PKG_VERSION:=1\.0\.8$' "$FPKG/Makefile" \
-  || fail "$FPKG/Makefile 版本不是 1.0.8（v1.0.9 tag commit 应为 1.0.8）"
-grep -q '^LUCI_DEPENDS:=+luci-base$' "$FPKG/Makefile" \
-  || fail "$FPKG/Makefile 依赖变了（不应含 +flock，本环境无此包）"
-echo "✅ Fluent 主题源码就位 @ $FLUENT_SHA (v1.0.9)"
+echo "---- [1d/7] 精简 QoS 菜单（移除硬件行为审计与流量镜像抓包） ----"
+python3 - <<'PY'
+import json, pathlib
+
+drop_keys = {"admin/network/rtl9617c_mirror", "admin/network/rtl9617c_audit"}
+patched = 0
+for root_name in ("feeds", "package"):
+    root = pathlib.Path(root_name)
+    if not root.is_dir():
+        continue
+    for p in root.rglob("luci-app-rtl9617c-qos-v2.json"):
+        data = json.loads(p.read_text(encoding="utf-8"))
+        changed = False
+        for k in drop_keys:
+            if k in data:
+                del data[k]
+                changed = True
+        if changed:
+            p.write_text(json.dumps(data, indent="\t", ensure_ascii=False) + "\n", encoding="utf-8")
+            print(f"  patched {p}: removed mirror/audit menus")
+            patched += 1
+if patched == 0:
+    print("  info: no luci-app-rtl9617c-qos-v2.json found in feeds/package (will clean via uci-defaults)")
+PY
 
 echo "---- [2/7] apk 源声明 ----"
 # ---- 2. apk 源声明 ----
@@ -303,6 +301,10 @@ for name in ('tmp/.config-package.in', 'tmp/.config-target.in', 'tmp/.config-fee
               % (name, len(removed), ', '.join(removed[:3])))
 PY
 
+for sym in $REMOVED_PKGS; do
+  sed -i "/^CONFIG_PACKAGE_${sym}=/d; /^# CONFIG_PACKAGE_${sym} is not set$/d" .config
+  echo "# CONFIG_PACKAGE_${sym} is not set" >> .config
+done
 make defconfig
 # 机型符号必须真的存在于 target 元数据里。不存在时 defconfig 不报错，只会把
 # .config 里那行 DEVICE_xxx=y 静默丢掉，最后表现成"启用了 0 个机型"。
@@ -319,7 +321,11 @@ if ! grep -q '^CONFIG_TARGET_rtl9617c=y$' .config \
     echo 'CONFIG_TARGET_BOARD="rtl9617c"'
     echo 'CONFIG_TARGET_SUBTARGET="generic"'
   } >> .config
-  make defconfig
+  for sym in $REMOVED_PKGS; do
+  sed -i "/^CONFIG_PACKAGE_${sym}=/d; /^# CONFIG_PACKAGE_${sym} is not set$/d" .config
+  echo "# CONFIG_PACKAGE_${sym} is not set" >> .config
+done
+make defconfig
 fi
 for sym in $CORE_PKGS; do
   if ! grep -q "^CONFIG_PACKAGE_${sym}=y$" .config; then
@@ -327,6 +333,10 @@ for sym in $CORE_PKGS; do
     echo "CONFIG_PACKAGE_${sym}=y" >> .config
     echo "  re-asserted $sym"
   fi
+done
+for sym in $REMOVED_PKGS; do
+  sed -i "/^CONFIG_PACKAGE_${sym}=/d; /^# CONFIG_PACKAGE_${sym} is not set$/d" .config
+  echo "# CONFIG_PACKAGE_${sym} is not set" >> .config
 done
 make defconfig
 
@@ -378,24 +388,23 @@ for sym in $CORE_PKGS $EXTRA_PKGS; do
     || fail "$sym 在两次 defconfig 后被丢弃"
   echo "  OK   $sym"
 done
-# 两套主题并存：argon 由新上游 immortalwrt/luci 提供（PKG_PROVIDES
-# luci-app-argon-config，不再单独断言这个虚拟名）；默认主题由
-# files/etc/uci-defaults/98-pt1570-fluent-default 设为 Fluent，排在 feed 的
-# 95-rtl9617c-argon 之后，Argon 仍可在「系统→语言和界面」切换。
-echo "  OK   Fluent 默认 + argon 并存（Fluent 设置页随包编译）"
-
-# files/ 静态注入已废弃：主题一律走 package 源码构建，残留文件说明有旧缓存
-# （files/etc/uci-defaults/98-pt1570-fluent-default 是默认主题开关，不算静态注入）
-find files \( -iname '*vantage*' -o -iname '*fluent*' \) ! -path '*/etc/uci-defaults/*' \
-  -print -quit 2>/dev/null | grep -q . \
-  && fail "files/ 里残留 Vantage/Fluent 静态主题文件（应删除，主题走拉库编译）"
-echo "  OK   files/ 无静态主题残留（默认主题脚本除外）"
+for sym in tailscale luci-app-tailscale-community samba4-server luci-app-samba4 \
+           vsftpd miniupnpd-nftables luci-app-upnp luci-app-wol luci-theme-fluent; do
+  if grep -q "^CONFIG_PACKAGE_${sym}=y$" .config; then
+    fail "精简包 ${sym} 仍被启用（应已卸载）"
+  fi
+done
+echo "  OK   已确认卸载 tailscale/samba4/vsftpd/upnp/wol/fluent 等精简包，默认使用 Argon 主题"
 grep -q '^# CONFIG_PACKAGE_uboot-envtools is not set$' .config \
   || fail "uboot-envtools 必须关闭"
 echo "  OK   uboot-envtools disabled"
 
 # FIT rootfs 能不能挂上，取决于两个内核符号（必须落在 target config，
-# 写顶层 .config 会被 make defconfig 静默丢弃）
+# 写顶层 .config 会被 for sym in $REMOVED_PKGS; do
+  sed -i "/^CONFIG_PACKAGE_${sym}=/d; /^# CONFIG_PACKAGE_${sym} is not set$/d" .config
+  echo "# CONFIG_PACKAGE_${sym} is not set" >> .config
+done
+make defconfig 静默丢弃）
 grep -q '^CONFIG_UIMAGE_FIT_BLK=y$' target/linux/rtl9617c/config-6.18 \
   || fail "target config-6.18 缺少 CONFIG_UIMAGE_FIT_BLK=y"
 grep -q '^CONFIG_MTD_ROOTFS_ROOT_DEV=y$' target/linux/generic/config-6.18 \

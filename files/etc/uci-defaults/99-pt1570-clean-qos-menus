@@ -1,0 +1,28 @@
+#!/bin/sh
+# 精简版固件首启清理：
+# 1) 兜底移除 rtl9617c-qos-v2 中的硬件流量镜像抓包与硬件行为审计菜单
+# 2) 若当前主题仍指向已卸载的 Fluent，则回切为 Argon
+
+MENU_JSON="/usr/share/luci/menu.d/luci-app-rtl9617c-qos-v2.json"
+if [ -f "$MENU_JSON" ] && command -v ucode >/dev/null 2>&1; then
+	ucode -e '
+		import { readfile, writefile } from "fs";
+		let p = "/usr/share/luci/menu.d/luci-app-rtl9617c-qos-v2.json";
+		let d = json(readfile(p));
+		if (type(d) == "object") {
+			delete d["admin/network/rtl9617c_mirror"];
+			delete d["admin/network/rtl9617c_audit"];
+			writefile(p, sprintf("%.2J\n", d));
+		}
+	' 2>/dev/null || true
+fi
+
+cur=$(uci -q get luci.main.mediaurlbase)
+if [ "$cur" = "/luci-static/fluent" ] && [ -d /www/luci-static/argon ]; then
+	uci set luci.main.mediaurlbase='/luci-static/argon'
+	uci -q delete luci.themes.Fluent
+	uci commit luci
+fi
+
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null
+exit 0
