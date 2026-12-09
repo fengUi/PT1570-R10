@@ -48,7 +48,10 @@ CORE_PKGS="rtl9617c-pon-control luci-app-rtl9617c-pon luci-app-rtl9617c-qos-v2 \
            luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
            luci-app-samba4 samba4-server vsftpd \
            luci-app-upnp miniupnpd-nftables luci-app-wol \
-           luci-theme-fluent luci-i18n-fluent-zh-cn"
+           luci-theme-fluent luci-i18n-fluent-zh-cn \
+           honk luci-app-honk luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn \
+           vmlinux-btf-builtin kmod-veth kmod-sched-bpf \
+           kmod-nft-queue kmod-nfnetlink-queue v2ray-geoip v2ray-geosite"
 # 只在硬断言阶段复核的包（不参与重新断言，避免掩盖 defconfig 的丢包问题）。
 EXTRA_PKGS="luci-theme-argon luci-i18n-argon-config-zh-cn \
             kmod-fs-ext4 kmod-fs-vfat kmod-nls-utf8 kmod-usb-storage \

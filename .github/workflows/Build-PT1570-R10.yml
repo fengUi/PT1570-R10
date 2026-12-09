@@ -135,7 +135,7 @@ jobs:
           # 依赖清单与旧仓库一致（已在 ubuntu-24.04 跑通）
           sudo apt-get install -y --no-install-recommends \
             asciidoc autoconf automake autopoint binutils bison build-essential \
-            bzip2 ccache clang clang-18 cmake cpio curl device-tree-compiler flex gawk \
+            bzip2 ccache clang clang-18 cmake cpio curl device-tree-compiler dwarves flex gawk \
             gettext git g++-multilib gcc-multilib gperf help2man intltool \
             libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
             libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
@@ -150,10 +150,16 @@ jobs:
               | sh -s -- -y --profile minimal
             . "$HOME/.cargo/env"
           fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           if command -v rustup >/dev/null 2>&1; then
             rustup target add aarch64-unknown-linux-musl
+            rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy --target aarch64-unknown-linux-musl
+            rustup toolchain install nightly-2026-10-20 --profile minimal --component rust-src,llvm-tools
           else
-            echo "::warning::rustup 不可用；rtl9617c-pon-control 可能编译失败"
+            echo "::warning::rustup 不可用；rtl9617c-pon-control / honk 可能编译失败"
+          fi
+          if ! command -v bpf-linker >/dev/null 2>&1; then
+            cargo install bpf-linker --locked
           fi
 
           sudo mkdir -p "$BUILD_ROOT"

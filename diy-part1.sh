@@ -122,4 +122,16 @@ ASSETS="$ASSETS" WRT="$WRT" bash "$ASSETS/scripts/overlay-wifi-driver.sh"
 # ---- 3. 上游包内修补（factory 校准提取 284 字节）----
 ASSETS="$ASSETS" WRT="$WRT" bash "$ASSETS/scripts/patch-upstream.sh"
 
+# ---- 4. 注入 honk + luci-app-honk + vmlinux-btf-builtin (daeuniverse/openwrt-packages) ----
+HONK_FEED="$WRT/package/daeuniverse"
+if [ ! -d "$HONK_FEED/honk" ]; then
+  rm -rf "$HONK_FEED"
+  git clone --depth=1 https://github.com/daeuniverse/openwrt-packages.git "$HONK_FEED"
+  rm -rf "$HONK_FEED/dae" "$HONK_FEED/luci-app-dae" "$HONK_FEED/vmlinux-btf" "$HONK_FEED/.git"
+fi
+if [ ! -f "$HONK_FEED/honk/src/Cargo.toml" ]; then
+  rm -rf "$HONK_FEED/honk/src"
+  git clone --depth=1 --branch v0.1.0-beta.7 https://github.com/daeuniverse/honk.git "$HONK_FEED/honk/src"
+fi
+
 echo "🎉 diy-part1.sh 完成"
