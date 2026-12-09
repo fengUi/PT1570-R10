@@ -349,6 +349,10 @@ need = {
     'CONFIG_WLAN_VENDOR_REALTEK': 'y',
     'CONFIG_LEDS_TYFZA1': 'y',
     'CONFIG_RTL_AX_AP': 'm',
+    # honk (eBPF CO-RE) 需要内核内置 /sys/kernel/btf/vmlinux
+    'CONFIG_DEBUG_INFO': 'y',
+    'CONFIG_DEBUG_INFO_BTF': 'y',
+    'CONFIG_DEBUG_INFO_BTF_MODULES': 'y',
     # 旧上游已验证的 CFG80211 子符号（缺一个就会在 syncconfig 里冒 (NEW)）。
     'CONFIG_CFG80211_CRDA_SUPPORT': 'y',
     'CONFIG_CFG80211_DEBUGFS': 'n',
