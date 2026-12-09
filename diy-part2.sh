@@ -464,6 +464,11 @@ grep -q "^CONFIG_DRIVER_11AX_SUPPORT=y$" .config \
   || fail ".config 缺少 CONFIG_DRIVER_11AX_SUPPORT=y"
 echo "  OK   wpad 802.11ac/11ax enabled"
 
+# honk (eBPF) 必须启用 KERNEL_DEBUG_INFO_BTF（需先关掉 KERNEL_DEBUG_INFO_REDUCED）
+grep -q "^CONFIG_KERNEL_DEBUG_INFO_BTF=y$" .config \
+  || fail ".config 缺少 CONFIG_KERNEL_DEBUG_INFO_BTF=y"
+echo "  OK   kernel BTF enabled"
+
 echo "===== key config ====="
 grep -E '^CONFIG_TARGET_(BOARD|SUBTARGET)=' .config || true
 cp .config "$ASSETS/Config-final.txt"
