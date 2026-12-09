@@ -283,7 +283,7 @@ WF="$WRT/target/linux/rtl9617c/files-6.18"
 mkdir -p "$KPATCH" "$WF/include/linux" "$WF/drivers/leds" \
          "$WF/drivers/net/wireless/realtek"
 for p in 901-pt1570-native-radio.patch 902-pt1570-native-leds.patch \
-         903-mac80211-rx-shortcut-state.patch; do
+         903-mac80211-rx-shortcut-state.patch 904-cfg80211-no-signed-regdb.patch; do
   cp -v "$ASSETS/board/kernel/$p" "$KPATCH/$p"
 done
 cp -v "$ASSETS/board/kernel/leds-tyfza1.c" "$WF/drivers/leds/leds-tyfza1.c"
@@ -426,6 +426,7 @@ done
 test -f "$KPATCH/901-pt1570-native-radio.patch" \
   && test -f "$KPATCH/902-pt1570-native-leds.patch" \
   && test -f "$KPATCH/903-mac80211-rx-shortcut-state.patch" \
+  && test -f "$KPATCH/904-cfg80211-no-signed-regdb.patch" \
   && grep -q 'ieee80211_rx_shortcut_snapshot' "$KPATCH/903-mac80211-rx-shortcut-state.patch" \
   && grep -q 'ieee80211_rx_shortcut_sync' "$KPATCH/903-mac80211-rx-shortcut-state.patch" \
   && grep -q 'ieee80211_rx_shortcut_account' "$KPATCH/903-mac80211-rx-shortcut-state.patch" \

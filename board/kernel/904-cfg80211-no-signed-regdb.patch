@@ -1,0 +1,20 @@
+From: PT1570-R10-CI <ci@local>
+Subject: [PATCH] cfg80211: do not require signed regulatory.db by default
+
+OpenWrt's wireless-regdb package ships /lib/firmware/regulatory.db without
+regulatory.db.p7s. Because CFG80211_REQUIRE_SIGNED_REGDB has no prompt when
+CFG80211_CERTIFICATION_ONUS=n, Kconfig ignores "# ... is not set" in
+config-6.18 and forces default y, locking regdom to 00 (disabling 5G AP).
+
+---
+--- a/net/wireless/Kconfig
++++ b/net/wireless/Kconfig
+@@ -88,7 +88,7 @@
+ 
+ config CFG80211_REQUIRE_SIGNED_REGDB
+ 	bool "require regdb signature" if CFG80211_CERTIFICATION_ONUS
+-	default y
++	default n
+ 	select SYSTEM_DATA_VERIFICATION
+ 	help
+ 	  Require that in addition to the "regulatory.db" file a
