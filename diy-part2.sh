@@ -7,11 +7,7 @@ set -euo pipefail
 
 # ---- 失败诊断 ----------------------------------------------------
 # 断言失败时输出 GitHub 注解（::error::），run 页面顶部直接能看到原因，
-# 不用翻几千行日志；ERR trap 兜住"没预想到会失败"的命令（如 for sym in $REMOVED_PKGS; do
-  sed -i "/^CONFIG_PACKAGE_${sym}=/d; /^# CONFIG_PACKAGE_${sym} is not set$/d" .config
-  echo "# CONFIG_PACKAGE_${sym} is not set" >> .config
-done
-make defconfig）。
+# 不用翻几千行日志；ERR trap 兜住"没预想到会失败"的命令（如 make defconfig）。
 # 注意 fail 里的 exit 不触发 ERR trap，所以不会重复报错。
 fail() { echo "::error::diy-part2: $*" >&2; exit 1; }
 trap 'rc=$?; [ "$rc" -eq 0 ] || echo "::error::diy-part2 意外失败 rc=$rc：$BASH_COMMAND" >&2' ERR
@@ -400,11 +396,7 @@ grep -q '^# CONFIG_PACKAGE_uboot-envtools is not set$' .config \
 echo "  OK   uboot-envtools disabled"
 
 # FIT rootfs 能不能挂上，取决于两个内核符号（必须落在 target config，
-# 写顶层 .config 会被 for sym in $REMOVED_PKGS; do
-  sed -i "/^CONFIG_PACKAGE_${sym}=/d; /^# CONFIG_PACKAGE_${sym} is not set$/d" .config
-  echo "# CONFIG_PACKAGE_${sym} is not set" >> .config
-done
-make defconfig 静默丢弃）
+# 写顶层 .config 会被 make defconfig 静默丢弃）
 grep -q '^CONFIG_UIMAGE_FIT_BLK=y$' target/linux/rtl9617c/config-6.18 \
   || fail "target config-6.18 缺少 CONFIG_UIMAGE_FIT_BLK=y"
 grep -q '^CONFIG_MTD_ROOTFS_ROOT_DEV=y$' target/linux/generic/config-6.18 \
