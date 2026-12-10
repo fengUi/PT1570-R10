@@ -175,6 +175,7 @@ struct rtl_ax_ap {
 	struct { u8 self[6], peer[6]; u16 aid; bool pending; } retired_stations[128];
 	struct { u8 address[6], aggregation[IEEE80211_NUM_TIDS]; u16 stopping, flushing; } tx_ba[128];
 	struct wiphy_delayed_work cleanup_work;
+	unsigned int cleanup_retries;
 	struct wiphy_delayed_work ra_work;
 	struct wiphy_delayed_work dm_work;
 	unsigned int dm_tick;

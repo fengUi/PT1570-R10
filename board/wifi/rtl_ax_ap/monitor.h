@@ -468,7 +468,7 @@ unlock:
 	mutex_unlock(&radio->command_mutex);
 }
 
-static int rtl_ax_station_release(struct rtl_ax_ap *radio, unsigned int macid)
+static int rtl_ax_station_release_force(struct rtl_ax_ap *radio, unsigned int macid, bool force)
 {
 	u8 command[4], cam[60];
 	u8 security[24], dctl[68];
@@ -479,17 +479,21 @@ static int rtl_ax_station_release(struct rtl_ax_ap *radio, unsigned int macid)
 	int ret;
 
 	ret = rtl_ax_tx_ni_retire_peer(radio->tx, macid);
-	if (ret) return ret;
+	if (ret && !force) return ret;
 	ret = rtl_ax_drop_station(radio, macid, IEEE80211_NUM_TIDS);
-	if (ret)
+	if (ret && !force)
 		return ret;
+	if (force)
+		dev_warn(&radio->pdev->dev,
+			 "MACID%u force-releasing after %u cleanup retries (ret=%d)\n",
+			 macid, radio->cleanup_retries, ret);
 	for (i = 0; i < RTL_AX_SECURITY_ENTRIES; i++)
 		if (radio->security_unlink[i] == macid + 1)
 			unlink = true;
 	if (keys->valid || unlink) {
 		rtl_ax_security_dctl(dctl, macid, &empty);
 		ret = rtl_ax_command(radio, RTL_AX_H2C_DATA, 1, 5, 9, dctl, sizeof(dctl), true);
-		if (ret)
+		if (ret && !force)
 			return ret;
 		/* A later cleanup must not rewrite a released or reused MACID. */
 		for (i = 0; i < RTL_AX_SECURITY_ENTRIES; i++)
@@ -499,9 +503,11 @@ static int rtl_ax_station_release(struct rtl_ax_ap *radio, unsigned int macid)
 			if (keys->valid & BIT(i)) {
 				rtl_ax_security_cam(security, keys->cam[i], NULL);
 				ret = rtl_ax_command(radio, RTL_AX_H2C_CMD, 1, 10, 1, security, sizeof(security), true);
-				if (ret)
+				if (ret && !force)
 					return ret;
 				__clear_bit(keys->cam[i], radio->security_ids);
+				__clear_bit(keys->cam[i], radio->security_deleting);
+				__clear_bit(keys->cam[i], radio->security_aborting);
 				keys->valid &= ~BIT(i);
 				radio->keys_removed++;
 			}
@@ -510,27 +516,37 @@ static int rtl_ax_station_release(struct rtl_ax_ap *radio, unsigned int macid)
 	for (i = 0; i < ARRAY_SIZE(radio->rx_ba); i++)
 		if (radio->rx_ba[i].valid && radio->rx_ba[i].macid == macid) {
 			ret = rtl_ax_rx_ba_remove(radio, i);
-			if (ret)
+			if (ret && !force)
 				return ret;
+			if (force) {
+				radio->rx_ba[i].valid = false;
+				radio->rx_ba[i].deleting = false;
+			}
 		}
 	/* Actual _remove_role: FW role REMOVE followed by address CAM valid0;
 	 * BSSID CAM remains valid while the AP's self-role uses it. */
 	rtl_ax_store32(command, macid | 0x4600);
 	ret = rtl_ax_command(radio, RTL_AX_H2C_CMD, 1, 8, 4, command, sizeof(command), true);
-	if (ret)
+	if (ret && !force)
 		return ret;
 	rtl_ax_peer_cam(cam, macid, radio->retired_stations[macid].self,
 		radio->retired_stations[macid].peer, radio->retired_stations[macid].aid, false);
 	ret = rtl_ax_command(radio, RTL_AX_H2C_DATA, 1, 6, 0, cam, sizeof(cam), true);
-	if (!ret) {
+	if (!ret || force) {
 		radio->ra_registered[macid] = false;
 		clear_bit(macid, radio->ra_pending);
 		rtl_ax_tx_peer_qos(radio->tx, macid, false);
 		__clear_bit(macid, radio->station_ids);
 		radio->retired_stations[macid].pending = false;
 		radio->station_removed++;
+		ret = 0;
 	}
 	return ret;
+}
+
+static int rtl_ax_station_release(struct rtl_ax_ap *radio, unsigned int macid)
+{
+	return rtl_ax_station_release_force(radio, macid, false);
 }
 
 static int rtl_ax_tx_ba_finish(struct rtl_ax_ap *radio, unsigned int macid, unsigned int tid)
@@ -563,7 +579,7 @@ static int rtl_ax_tx_ba_finish(struct rtl_ax_ap *radio, unsigned int macid, unsi
 	return 0;
 }
 
-static bool rtl_ax_security_cleanup(struct rtl_ax_ap *radio)
+static bool rtl_ax_security_cleanup(struct rtl_ax_ap *radio, bool force)
 {
 	unsigned int index;
 	bool retry = false;
@@ -573,14 +589,14 @@ static bool rtl_ax_security_cleanup(struct rtl_ax_ap *radio)
 		if (radio->security_unlink[index]) {
 			unsigned int macid = radio->security_unlink[index] - 1;
 
-			if ((macid && rtl_ax_tx_ni_retire_peer(radio->tx, macid)) ||
-			    rtl_ax_tx_flush_key(radio->tx, index)) {
+			if (((macid && rtl_ax_tx_ni_retire_peer(radio->tx, macid)) ||
+			     rtl_ax_tx_flush_key(radio->tx, index)) && !force) {
 				retry = true;
 				continue;
 			}
 			/* Use the current desired role, including keys installed since the failure. */
 			rtl_ax_security_dctl(dctl, macid, &radio->security_roles[macid]);
-			if (rtl_ax_command(radio, RTL_AX_H2C_DATA, 1, 5, 9, dctl, sizeof(dctl), true)) {
+			if (rtl_ax_command(radio, RTL_AX_H2C_DATA, 1, 5, 9, dctl, sizeof(dctl), true) && !force) {
 				retry = true;
 				continue;
 			}
@@ -589,7 +605,7 @@ static bool rtl_ax_security_cleanup(struct rtl_ax_ap *radio)
 				rtl_ax_offload_ready(radio);
 		}
 		rtl_ax_security_cam(cam, index, NULL);
-		if (rtl_ax_command(radio, RTL_AX_H2C_CMD, 1, 10, 1, cam, sizeof(cam), true)) {
+		if (rtl_ax_command(radio, RTL_AX_H2C_CMD, 1, 10, 1, cam, sizeof(cam), true) && !force) {
 			retry = true;
 			continue;
 		}
@@ -609,20 +625,35 @@ static void rtl_ax_cleanup_work(struct wiphy *wiphy, struct wiphy_work *work)
 {
 	struct rtl_ax_ap *radio = container_of(work, struct rtl_ax_ap, cleanup_work.work);
 	unsigned int i, tid;
-	bool retry = rtl_ax_security_cleanup(radio);
+	bool force = radio->cleanup_retries >= 3;
+	bool retry = rtl_ax_security_cleanup(radio, force);
 
 	for (i = 0; i < ARRAY_SIZE(radio->rx_ba); i++)
-		if (radio->rx_ba[i].deleting && rtl_ax_rx_ba_remove(radio, i))
-			retry = true;
+		if (radio->rx_ba[i].deleting && rtl_ax_rx_ba_remove(radio, i)) {
+			if (force) {
+				radio->rx_ba[i].valid = false;
+				radio->rx_ba[i].deleting = false;
+			} else {
+				retry = true;
+			}
+		}
 	for (i = 1; i < ARRAY_SIZE(radio->retired_stations); i++)
-		if (radio->retired_stations[i].pending && rtl_ax_station_release(radio, i))
+		if (radio->retired_stations[i].pending && rtl_ax_station_release_force(radio, i, force))
 			retry = true;
 	for (i = 1; i < ARRAY_SIZE(radio->tx_ba); i++)
 		for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++)
-			if ((radio->tx_ba[i].stopping & BIT(tid)) && rtl_ax_tx_ba_finish(radio, i, tid))
-				retry = true;
-	if (retry && radio->monitor_started)
-		wiphy_delayed_work_queue(wiphy, &radio->cleanup_work, HZ);
+			if ((radio->tx_ba[i].stopping & BIT(tid)) && rtl_ax_tx_ba_finish(radio, i, tid)) {
+				if (force)
+					radio->tx_ba[i].stopping &= ~BIT(tid);
+				else
+					retry = true;
+			}
+	if (retry && !force && radio->monitor_started) {
+		radio->cleanup_retries++;
+		wiphy_delayed_work_queue(wiphy, &radio->cleanup_work, 2 * HZ);
+	} else {
+		radio->cleanup_retries = 0;
+	}
 }
 
 static int rtl_ax_station_remove(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
