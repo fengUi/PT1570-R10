@@ -117,7 +117,7 @@ for sym in CONFIG_TARGET_rtl9617c=y CONFIG_TARGET_ARCH_PACKAGES=\"aarch64_cortex
            CONFIG_PACKAGE_fitblk=y CONFIG_PACKAGE_kmod-rtl-ax-ap=y \
            CONFIG_PACKAGE_rtl9617c-pon-control=y \
            CONFIG_PACKAGE_luci-app-rtl9617c-pon=y CONFIG_PACKAGE_luci-ssl=y \
-           CONFIG_PACKAGE_uhttpd=y CONFIG_PACKAGE_tailscale=y \
+           CONFIG_PACKAGE_uhttpd=y \
            CONFIG_PACKAGE_wpad-mesh-openssl=y CONFIG_LUCI_LANG_zh_Hans=y; do
   grep -q "^${sym}$" "$CFG" && ok "$sym" || bad "$CFG 缺 $sym"
 done
@@ -157,12 +157,7 @@ grep -q 'feeds/video' diy-part1.sh \
   && ok "feeds Config.in 就地去环 + defconfig 前清理失效 source（不删文件）" \
   || bad "feeds 去环写法不对（删 Config.in 会造成 glob failed）"
 
-# 主题与新增服务（2026-11-18）：Fluent 走拉库编译（diy-part2 [1d]），argon 并存
-grep -q '^CONFIG_PACKAGE_luci-theme-fluent=y$' "$CFG" \
-  && grep -q '^CONFIG_PACKAGE_luci-i18n-fluent-zh-cn=y$' "$CFG" \
-  && ok "luci-theme-fluent + zh-cn 语言包=y（拉库编译）" || bad "$CFG 缺 luci-theme-fluent/语言包"
-! grep -q 'luci-theme-vantage=y' "$CFG" \
-  && ok "Vantage 已移除" || bad "$CFG 仍有 luci-theme-vantage=y（已换 Fluent）"
+# 精简版固件主题与清理断言（仅保留 Argon，卸载 tailscale/samba4/vsftpd/upnp/wol/fluent）
 grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' "$CFG" \
   && grep -q '^CONFIG_PACKAGE_luci-i18n-argon-config-zh-cn=y$' "$CFG" \
   && ok "argon 主题 + 中文语言包已开（设置页由主题 PKG_PROVIDES 提供）" \
@@ -170,31 +165,19 @@ grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' "$CFG" \
 ! grep -q '^CONFIG_PACKAGE_luci-app-argon-config=y$' "$CFG" \
   && ok "未写 argon-config 虚拟包（新上游由主题 PROVIDES）" \
   || bad "$CFG 仍写 luci-app-argon-config=y（新上游是虚拟名，会被 defconfig 丢）"
-grep -q 'FLUENT_SHA=' diy-part2.sh \
-  && grep -q 'LazuliKao/luci-theme-fluent' diy-part2.sh \
-  && grep -q 'cp -a .fluent-src/package/luci-theme-fluent' diy-part2.sh \
-  && ok "diy-part2 Fluent 拉库步骤在位" || bad "diy-part2 缺 Fluent 拉库步骤"
-# 默认主题脚本：新上游 feed 的 argon 脚本叫 95-rtl9617c-argon（旧树是
-# 97-rtl9617c-argon-default）。98 必须排在它之后，否则会被改回 Argon。
-FDEF=files/etc/uci-defaults/98-pt1570-fluent-default
-if [ -f "$FDEF" ] \
-   && grep -q "mediaurlbase='/luci-static/fluent'" "$FDEF" \
-   && [ "$(basename "$FDEF")" \> "95-rtl9617c-argon" ]; then
-  ok "Fluent 默认主题脚本在位且排在 feed 的 95-rtl9617c-argon 之后"
-else
-  bad "缺 $FDEF 或未设 mediaurlbase=fluent 或文件名排在 95-rtl9617c-argon 之前"
-fi
-grep -q '^CONFIG_PACKAGE_luci-app-samba4=y$' "$CFG" \
-  && grep -q '^CONFIG_PACKAGE_vsftpd=y$' "$CFG" \
-  && grep -q '^CONFIG_PACKAGE_luci-app-upnp=y$' "$CFG" \
-  && grep -q '^CONFIG_PACKAGE_miniupnpd-nftables=y$' "$CFG" \
-  && grep -q '^CONFIG_PACKAGE_luci-app-wol=y$' "$CFG" \
-  && ok "局域网服务四件套在位" || bad "$CFG 缺局域网服务四件套"
-# miniupnpd 是虚拟包（PROVIDES），写裸名会被 defconfig 静默丢掉（run 已实测报错）
-! grep -q '^CONFIG_PACKAGE_miniupnpd=y$' "$CFG" \
-  && ok "未写裸虚拟包 miniupnpd" || bad "CONFIG_PACKAGE_miniupnpd=y 是虚拟包，必选 miniupnpd-nftables"
-# 静态主题文件（htdocs 等）不许出现在 files/；uci-defaults 里的默认主题脚本除外
-! find files \( -iname '*vantage*' -o -iname '*fluent*' \) ! -path '*/etc/uci-defaults/*' \
+for removed_sym in tailscale luci-app-tailscale-community samba4-server luci-app-samba4 \
+                   vsftpd miniupnpd-nftables luci-app-upnp luci-app-wol luci-theme-fluent; do
+  ! grep -q "^CONFIG_PACKAGE_${removed_sym}=y$" "$CFG" \
+    && ok "已卸载 $removed_sym" \
+    || bad "$CFG 仍启用了 $removed_sym（精简版应卸载）"
+done
+test -f files/etc/uci-defaults/99-pt1570-clean-qos-menus \
+  && grep -q 'rtl9617c_mirror' files/etc/uci-defaults/99-pt1570-clean-qos-menus \
+  && grep -q 'rtl9617c_audit' files/etc/uci-defaults/99-pt1570-clean-qos-menus \
+  && ok "QoS 冗余菜单（镜像抓包/行为审计）清理脚本在位" \
+  || bad "缺少 files/etc/uci-defaults/99-pt1570-clean-qos-menus"
+# 静态主题文件（htdocs 等）不许出现在 files/
+! find files \( -iname '*vantage*' -o -iname '*fluent*' \) \
   -print -quit 2>/dev/null | grep -q . \
   && ok "files/ 无 Vantage/Fluent 静态残留" || bad "files/ 残留主题注入文件（应删除）"
 
