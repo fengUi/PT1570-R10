@@ -277,6 +277,10 @@ jobs:
       - name: Update and install feeds
         working-directory: ${{ env.BUILD_ROOT }}/openwrt
         run: |
+          if [ -d feeds/rtl9617c/.git ]; then
+            git -C feeds/rtl9617c reset --hard HEAD || true
+            git -C feeds/rtl9617c submodule foreach --recursive 'git reset --hard HEAD' || true
+          fi
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           # Windows/9p 同步过的 feed 权限必须收敛，rpcd 拒绝 world-writable handler
