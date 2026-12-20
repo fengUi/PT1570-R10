@@ -7,7 +7,6 @@
 #ifndef RTL9617C_PON_ITU_XGPON_HW_H
 #define RTL9617C_PON_ITU_XGPON_HW_H
 
-
 #include "rtl9617c_io.h"
 #define RTL_XGPON_PLOAM_BYTES 48
 #define RTL_XGPON_PLOAM_TX_BYTES 40
@@ -221,6 +220,19 @@ static inline int rtl_xgpon_upstream_gem_set(const struct rtl_dq_io *io,
 	word = (io->read(io->context, 0x461c) & ~0x7ffffU) | gem_id |
 	       (enabled ? 1U << 16 : 0) | (encrypted ? 1U << 17 : 0) |
 	       (multicast ? 1U << 18 : 0);
+	io->write(io->context, 0x461c, word);
+	return io->indirect(io->context, 0x4618, 0xc0000000U | index);
+}
+
+static inline int rtl_xgpon_upstream_gem_unencrypt(const struct rtl_dq_io *io,
+						   unsigned int index)
+{
+	unsigned int word;
+	int ret = io->indirect(io->context, 0x4618, 0x80000000U | index);
+
+	if (ret)
+		return ret;
+	word = io->read(io->context, 0x461c) & ~(1U << 17);
 	io->write(io->context, 0x461c, word);
 	return io->indirect(io->context, 0x4618, 0xc0000000U | index);
 }

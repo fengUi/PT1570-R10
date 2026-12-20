@@ -375,7 +375,8 @@ int rtl_pon_mpcp_configure_locked(struct rtl9617c_pon *pon)
 		ret = -EOPNOTSUPP;
 		goto unlock;
 	}
-	if (!pon->mac_prepared || !is_valid_ether_addr(pon->onu_mac)) {
+	if (!pon->mac_prepared || !rtl_pon_epon_mac_ready(pon) ||
+	    !is_valid_ether_addr(pon->onu_mac)) {
 		ret = -EAGAIN;
 		goto unlock;
 	}

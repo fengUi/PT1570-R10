@@ -139,7 +139,6 @@ static int rtl_xgpon_mac_restore(const struct rtl_dq_io *io,
 	unsigned int valid[8];
 	int ret;
 
-	/* OMCC is available immediately; business VOQs await the activation handoff. */
 	for (unsigned int i = 0; i < 8; i++) {
 		valid[i] = saved->puc.valid[i];
 		saved->puc.valid[i] &= i ? 0 : 255;
@@ -149,21 +148,19 @@ static int rtl_xgpon_mac_restore(const struct rtl_dq_io *io,
 		saved->puc.valid[i] = valid[i];
 	if (ret)
 		return ret;
-	for (unsigned int i = 0; i < 256; i++) {
+	/* OMCC slots 0..7 are session-scoped and reprogrammed on the
+	 * next Assign_ONU-ID / O5 activation; only restore business GEMs. */
+	for (unsigned int i = 8; i < 256; i++) {
 		unsigned int us = saved->upstream[i], ds = saved->downstream[i];
 
-		/* OMCC slots 0..7 are session-scoped and reprogrammed on the
-		 * next Assign_ONU-ID / O5 activation; only restore business GEMs. */
-		if (i >= 8) {
-			if (us & (1U << 16)) {
-				ret = rtl_xgpon_upstream_gem_set(io, i, us & 65535, 1,
-					(us >> 17) & 1, (us >> 18) & 1);
-				if (ret)
-					return ret;
-			}
-			if (ds & (1U << 17))
-				rtl_xgpon_downstream_gem_set(io, i, ds & 65535, 1, (ds >> 16) & 1);
+		if (us & (1U << 16)) {
+			ret = rtl_xgpon_upstream_gem_set(io, i, us & 65535, 1,
+				(us >> 17) & 1, (us >> 18) & 1);
+			if (ret)
+				return ret;
 		}
+		if (ds & (1U << 17))
+			rtl_xgpon_downstream_gem_set(io, i, ds & 65535, 1, (ds >> 16) & 1);
 		ret = rtl_xgtc_table_restore(io, 0x9020, 0x9028, i,
 			saved->pdc[i], pdc_mask, 2);
 		if (ret)
@@ -183,7 +180,6 @@ static void rtl_xgpon_random_load(const struct rtl_dq_io *io, unsigned int seed)
 	io->write(io->context, 0x4a18, word | 0x80000000U);
 	io->write(io->context, 0x4a18, word);
 }
-
 
 static void rtl_xgpon_restore_gate(struct rtl9617c_pon *pon,
 				   const struct rtl_xgtc_puc_saved *saved,
@@ -308,6 +304,7 @@ int rtl_xgpon_mac_restart_locked(struct rtl9617c_pon *pon, bool phy)
 	pon->xgpon_health_state = ~0U;
 	pon->xgpon_health_at = jiffies + HZ;
 	pon->xgpon_watchdog_armed = false;
+	pon->xgpon_watchdog_busy = 0;
 	pon->xgpon_pending_valid = false;
 	pon->xgpon_mac_resets++;
 ungate:
@@ -318,7 +315,6 @@ free:
 	kvfree(saved);
 	return ret;
 }
-
 
 void rtl_xgpon_halt_locked(struct rtl9617c_pon *pon, int error)
 {
@@ -332,6 +328,7 @@ void rtl_xgpon_halt_locked(struct rtl9617c_pon *pon, int error)
 	pon->xgpon_recovery_phase = 0;
 	pon->xgpon_recovery_retries = 0;
 	pon->xgpon_watchdog_armed = false;
+	pon->xgpon_watchdog_busy = 0;
 	cancel_delayed_work(&pon->xgpon_recovery_work);
 	rtl_pon_dying_gasp_stop(pon);
 	pon->mac_prepared = false;
