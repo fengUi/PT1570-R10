@@ -1593,20 +1593,14 @@ static int __init rtl_ni_l2fe_late_init(void)
 		struct rtl9617c_ni_port *port = rtl_l2fe_get_lan_port(dev);
 
 		if (port && port->ni) {
-			dev->hw_features |= NETIF_F_HW_TC |
-					    NETIF_F_HW_VLAN_CTAG_FILTER;
-			dev->features |= NETIF_F_HW_TC |
-					 NETIF_F_HW_VLAN_CTAG_FILTER;
-			if (!ni)
-				ni = port->ni;
+			ni = port->ni;
+			break;
 		}
 	}
 	rtnl_unlock();
 
-	if (ni) {
-		rtl_ni_fc_ext_init(ni);
+	if (ni)
 		rtl_ni_l2fe_register_ni(ni);
-	}
 
 	return 0;
 }

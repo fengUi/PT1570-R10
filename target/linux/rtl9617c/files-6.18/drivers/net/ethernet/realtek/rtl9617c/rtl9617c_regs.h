@@ -558,7 +558,7 @@ static inline void rtl_ne_write(struct regmap *regs, unsigned int reg, u32 val)
 static inline void rtl_ne_rmw(struct regmap *regs, unsigned int reg, u32 clear,
 			      u32 set)
 {
-	rtl_ne_write(regs, reg, (rtl_ne_read(regs, reg) & ~clear) | set);
+	regmap_update_bits(regs, reg, clear | set, set);
 }
 
 static inline int rtl_ne_indirect(struct regmap *regs, unsigned int reg, u32 cmd,

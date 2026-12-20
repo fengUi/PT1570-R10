@@ -755,6 +755,7 @@ static int rtl_ni_engine_start(struct rtl9617c_ni *ni)
 		   RTL_L2TM_ES_CTRL_PORTS | RTL_L2TM_ES_CTRL_TX_EN,
 		   RTL_L2TM_ES_CTRL_PORTS | RTL_L2TM_ES_CTRL_TX_EN);
 	rtl_ni_l2te_fc_enable(ni, true);
+	rtl_ni_fc_ext_init(ni);
 
 	rtl_ni_set_mac(ni);
 	rtl_ni_rmw(ni, RTL_NI_GLB_PKT_LEN_CFG,
@@ -817,8 +818,9 @@ static void rtl_ni_engine_stop(struct rtl9617c_ni *ni)
 	ni->rx_active = false;
 	for (c = 0; c < ni->qm.num_rxq; c++)
 		rtl_ni_irq_enable(ni, c, false);
-	rtl_ni_qm_stop(ni);
 	spin_unlock_irqrestore(&ni->rx_lock, flags);
+
+	rtl_ni_qm_stop(ni);
 
 	for (c = 0; c < ni->qm.num_rxq; c++)
 		synchronize_irq(ni->qm.rxq[c].irq);
