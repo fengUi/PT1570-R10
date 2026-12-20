@@ -342,7 +342,6 @@ struct rtl_fe {
 	u32 l2tp_sport_saved;
 	u16 l2tp_alt_sport;
 	unsigned int l2tp_alt_refs;
-	u32 map_saved[FE_LPB_ENTRIES][4];
 	struct rtl_fe_mac source_macs[FE_SOURCE_MACS];
 	struct rtl_fe_interface interfaces[FE_INTERFACES];
 	struct rtl_fe_rx_acct rx_acct[FE_INTERFACES];

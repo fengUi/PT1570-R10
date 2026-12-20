@@ -21,6 +21,7 @@
 #include <linux/slab.h>
 #include <linux/soc/realtek/rtl9617c-fe-audit.h>
 #include <linux/string.h>
+#include <linux/tcp.h>
 #include <linux/unaligned.h>
 #include <linux/u64_stats_sync.h>
 #include <linux/uaccess.h>
@@ -46,8 +47,6 @@
 #define FE_CONTROL_FIELDS		(GENMASK(9, 4) | GENMASK(21, 16) | GENMASK(26, 24))
 #define FE_CONTROL_INIT			(BIT(31) | BIT(12) | (32U << 4) | (16U << 16))
 #define FE_CLASSIFIER_BASE		1024
-#define FE_MAP_BASE			24
-#define FE_MAP_SIDES			4
 #define FE_LPB_SIDES			3
 #define FE_MTU_MASK			GENMASK(13, 0)
 #define FE_INTERFACE_INIT		(BIT(23) | BIT(18))
@@ -191,25 +190,6 @@ static void rtl_fe_collect_ports(struct rtl_fe *fe)
 	}
 }
 
-static int rtl_fe_map_read(struct rtl_fe *fe, unsigned int index, u32 *val)
-{
-	int ret;
-
-	ret = rtl_fe_indirect(fe, RTL_L2FE_ARB_PDPID_MAP_TBL_ACCESS,
-			      RTL_NI_INDIRECT_ACCESS | index);
-	if (!ret)
-		*val = rtl_fe_read(fe, RTL_L2FE_ARB_PDPID_MAP_TBL_DATA);
-	return ret;
-}
-
-static int rtl_fe_map_write(struct rtl_fe *fe, unsigned int index, u32 val)
-{
-	rtl_fe_write(fe, RTL_L2FE_ARB_PDPID_MAP_TBL_DATA, val);
-	return rtl_fe_indirect(fe, RTL_L2FE_ARB_PDPID_MAP_TBL_ACCESS,
-			       RTL_NI_INDIRECT_ACCESS |
-			       RTL_NI_INDIRECT_WRITE | index);
-}
-
 static void rtl_fe_save_dual_hdr(struct rtl_fe *fe)
 {
 	unsigned int side;
@@ -224,7 +204,7 @@ static void rtl_fe_save_dual_hdr(struct rtl_fe *fe)
 
 static int rtl_fe_save(struct rtl_fe *fe)
 {
-	unsigned int i, side;
+	unsigned int i;
 	int ret;
 
 	for (i = 0; i < ARRAY_SIZE(rtl_fe_saved_regs); i++)
@@ -260,12 +240,6 @@ static int rtl_fe_save(struct rtl_fe *fe)
 					     fe->classifier_saved[i]);
 		if (ret)
 			return ret;
-		for (side = 0; side < FE_MAP_SIDES; side++) {
-			ret = rtl_fe_map_read(fe, (FE_MAP_BASE + i) | (side << 6),
-					      &fe->map_saved[i][side]);
-			if (ret)
-				return ret;
-		}
 	}
 	rtl_fe_save_dual_hdr(fe);
 	fe->prepared = true;
@@ -371,13 +345,6 @@ static int rtl_fe_setup_lpb(struct rtl_fe *fe)
 				RTL_FE_LPB_CLS_PROFILE_WIDTH, !i);
 		for (side = 0; side < FE_LPB_SIDES; side++)
 			rtl_fe_write(fe, RTL_FE_LPB_TABLE(i, side), lpb[side]);
-
-		for (side = 0; side < FE_MAP_SIDES; side++) {
-			ret = rtl_fe_map_write(fe, (i ? 24 : 25) | (side << 6),
-					       i ? 12 : 13);
-			if (ret)
-				return ret;
-		}
 	}
 
 	/* Unconditionally initialize LPB_TBL[3] + VXLAN/L2TP parsers so both
@@ -524,12 +491,6 @@ static int rtl_fe_restore(struct rtl_fe *fe)
 	}
 
 	for (i = 0; i < FE_LPB_ENTRIES; i++) {
-		for (side = 0; side < FE_MAP_SIDES; side++) {
-			ret = rtl_fe_map_write(fe, (FE_MAP_BASE + i) | (side << 6),
-					       fe->map_saved[i][side]);
-			if (ret)
-				return ret;
-		}
 		ret = rtl_fe_classifier_write(fe, FE_CLASSIFIER_BASE + 4 * i,
 					      fe->classifier_saved[i]);
 		if (ret)
@@ -1654,18 +1615,17 @@ static int rtl_fe_vlan_edit_done(const struct rtl_fe_vlan_edit *edit)
 static int rtl_fe_dscp_mangle(const struct flow_action_entry *act, bool ipv6,
 			      u8 *dscp)
 {
-	u32 mask = act->mangle.mask;
-	u32 val = act->mangle.val;
+	u32 mod = ~ntohl((__force __be32)act->mangle.mask);
+	u32 val = ntohl((__force __be32)act->mangle.val);
+	u32 dscp_mask;
 	unsigned int shift;
-
-	if (!mask || (val & ~mask))
-		return -EOPNOTSUPP;
 
 	if (ipv6) {
 		/* version[31:28] | traffic class[27:20] | flow label[19:0] */
-		if (act->mangle.offset || (mask & ~(u32)RTL_FE_IPV6_DSCP_MASK))
+		if (act->mangle.offset)
 			return -EOPNOTSUPP;
 		shift = RTL_FE_IPV6_DSCP_SHIFT;
+		dscp_mask = RTL_FE_IPV6_DSCP_MASK;
 	} else {
 		/*
 		 * IPv4 TOS byte.  A pedit word holding it starts either at
@@ -1678,9 +1638,10 @@ static int rtl_fe_dscp_mangle(const struct flow_action_entry *act, bool ipv6,
 			shift = RTL_FE_IPV4_TOS_OFF0_DSCP_SHIFT;
 		else
 			return -EOPNOTSUPP;
-		if (mask & ~(u32)GENMASK(shift + RTL_FE_DSCP_WIDTH - 1, shift))
-			return -EOPNOTSUPP;
+		dscp_mask = GENMASK(shift + RTL_FE_DSCP_WIDTH - 1, shift);
 	}
+	if (mod != dscp_mask || (val & ~mod))
+		return -EOPNOTSUPP;
 
 	*dscp = (val >> shift) & RTL_FE_DSCP_MASK;
 	return 0;
@@ -2137,6 +2098,28 @@ static int rtl_fe_parse_l3_prepare(struct rtl_fe_port *port,
 	bool gre = false, has_v4, has_v6;
 	int i, ret;
 
+	{
+		const u64 allowed = BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_META) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_PORTS) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_TCP) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_CVLAN) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_PPPOE) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_ENC_CONTROL) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_ENC_IPV4_ADDRS) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_ENC_IPV6_ADDRS) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_ENC_PORTS) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_ENC_KEYID) |
+				    BIT_ULL(FLOW_DISSECTOR_KEY_ENC_OPTS);
+
+		if (rule->match.dissector->used_keys & ~allowed)
+			return -EOPNOTSUPP;
+	}
+
 	has_v4 = flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV4_ADDRS);
 	has_v6 = flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV6_ADDRS);
 	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META) ||
@@ -2144,8 +2127,18 @@ static int rtl_fe_parse_l3_prepare(struct rtl_fe_port *port,
 	    has_v4 == has_v6)
 		return -EOPNOTSUPP;
 
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
+		struct flow_match_control control;
+
+		flow_rule_match_control(rule, &control);
+		if (control.mask->flags || control.mask->thoff)
+			return -EOPNOTSUPP;
+	}
+
 	flow_rule_match_meta(rule, &meta);
-	if (meta.key->ingress_ifindex != port->netdev->ifindex)
+	if (meta.mask->l2_miss || meta.mask->ingress_iftype ||
+	    meta.mask->ingress_ifindex != ~0U ||
+	    meta.key->ingress_ifindex != port->netdev->ifindex)
 		return -EOPNOTSUPP;
 
 	flow_rule_match_basic(rule, &basic);
@@ -2214,6 +2207,26 @@ static int rtl_fe_parse_l3_prepare(struct rtl_fe_port *port,
 	}
 	if (gre && data->tunnel_type)
 		return -EOPNOTSUPP;
+	if (!data->tunnel_type &&
+	    (rule->match.dissector->used_keys &
+	     (BIT_ULL(FLOW_DISSECTOR_KEY_ENC_CONTROL) |
+	      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_IPV4_ADDRS) |
+	      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_IPV6_ADDRS) |
+	      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_PORTS) |
+	      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_KEYID) |
+	      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_OPTS))))
+		return -EOPNOTSUPP;
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_TCP)) {
+		__be16 fin_rst = cpu_to_be16(be32_to_cpu(TCP_FLAG_RST |
+							 TCP_FLAG_FIN) >> 16);
+		struct flow_match_tcp tcp;
+
+		if (basic.key->ip_proto != IPPROTO_TCP)
+			return -EOPNOTSUPP;
+		flow_rule_match_tcp(rule, &tcp);
+		if (tcp.key->flags || (tcp.mask->flags & ~fin_rst))
+			return -EOPNOTSUPP;
+	}
 
 	ret = rtl_fe_parse_vlans(rule, data);
 	if (ret)
@@ -2222,6 +2235,8 @@ static int rtl_fe_parse_l3_prepare(struct rtl_fe_port *port,
 	memcpy(edit.vlan, data->vlan, sizeof(edit.vlan));
 
 	if (!gre) {
+		if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS))
+			return -EOPNOTSUPP;
 		flow_rule_match_ports(rule, &ports);
 		if (ports.mask->src != htons(0xffff) ||
 		    ports.mask->dst != htons(0xffff))
@@ -2332,6 +2347,23 @@ static int rtl_fe_parse_l3_prepare(struct rtl_fe_port *port,
 			break;
 		case FLOW_ACTION_MANGLE:
 			switch (act->mangle.htype) {
+			case FLOW_ACT_MANGLE_UNSPEC: {
+				__be16 n_proto = basic.key->n_proto;
+				bool ipv6;
+
+				if (n_proto != htons(ETH_P_IP) &&
+				    n_proto != htons(ETH_P_IPV6))
+					return -EOPNOTSUPP;
+				ipv6 = n_proto == htons(ETH_P_IPV6);
+				if (data->tunnel_type ||
+				    (data->kind == RTL_FE_RULE_IPV6) != ipv6)
+					return -EOPNOTSUPP;
+				ret = rtl_fe_dscp_mangle(act, ipv6, &dscp);
+				if (ret)
+					return ret;
+				dscp_set = true;
+				break;
+			}
 			case FLOW_ACT_MANGLE_HDR_TYPE_ETH:
 				if (offset > ETH_HLEN - sizeof(val))
 					return -EOPNOTSUPP;
