@@ -358,6 +358,7 @@
 		pon_rst: reset-controller@f4320094 {
 			compatible = "realtek,taurus-reset";
 			reg = <0x0 0xf4320094 0x0 0x4>;
+			realtek,active-low;
 			#reset-cells = <1>;
 		};
 
