@@ -3374,6 +3374,10 @@ int rtl_fe_install(struct rtl_fe_port *port, struct rtl_fe_rule *data,
 	if (ret)
 		goto rollback;
 	rtl_fe_audit_bind(fe, data, flow);
+	if (fe->te && data->input &&
+	    !rtl_te_port_pol3_slot(fe->te, data->input->source,
+				   &flow->pol3_slot))
+		flow->pol3_bound = true;
 
 	data->action.mac_da_index = flow->destination_index;
 	data->action.egress_interface =
@@ -3447,6 +3451,14 @@ int rtl_fe_install(struct rtl_fe_port *port, struct rtl_fe_rule *data,
 		rtl_fe_action_set_mode(action, RTL_FE_POL2_ID_EN, 1,
 				       fe->napt6_active);
 		rtl_fe_action_set_mode(action, RTL_FE_POL2_ID, flow->pol2_slot,
+				       fe->napt6_active);
+	}
+	if (flow->pol3_bound) {
+		rtl_fe_action_set_mode(action, RTL_FE_POL_VLD, 1,
+				       fe->napt6_active);
+		rtl_fe_action_set_mode(action, RTL_FE_POL3_ID_EN, 1,
+				       fe->napt6_active);
+		rtl_fe_action_set_mode(action, RTL_FE_POL3_ID, flow->pol3_slot,
 				       fe->napt6_active);
 	}
 	((__le32 *)fe->memory)[index] = cpu_to_le32(crc32);
@@ -3955,6 +3967,7 @@ static int rtl_fe_disable_locked(struct rtl_fe *fe)
 			if (err && !ret)
 				ret = err;
 		}
+		rtl_fe_cls_port_pol3_clear_locked(fe);
 		err = rtl_fe_restore(fe);
 		if (err && !ret)
 			ret = err;
@@ -3979,6 +3992,7 @@ static int rtl_fe_enable_locked(struct rtl_fe *fe)
 		rtl_fe_restore(fe);
 		return ret;
 	}
+	rtl_fe_cls_port_pol3_sync_locked(fe);
 
 	for (i = 0; i < FE_LAN_PORTS; i++)
 		rtl_fe_rmw(fe, RTL_NI_PORT_RX_CTRL(i),
@@ -4075,7 +4089,8 @@ static int rtl_fe_hostpol_rebind_flow(struct rtl_fe *fe,
 				  fe->te && rtl_te_audit_use_pol1_dummy(fe->te);
 
 		rtl_fe_action_set_mode(words, RTL_FE_POL_VLD,
-				       want_bound || flow->pol2_bound,
+				       want_bound || flow->pol2_bound ||
+				       flow->pol3_bound,
 				       fe->napt6_active);
 		rtl_fe_action_set_mode(words, RTL_FE_POL_EN,
 				       want_bound || dummy_pol1,
@@ -4110,6 +4125,73 @@ void rtl_fe_hostpol_sync(struct rtl_fe *fe)
 		goto unlock;
 	list_for_each_entry(flow, &fe->flows, list) {
 		ret = rtl_fe_hostpol_rebind_flow(fe, flow);
+		if (ret) {
+			fe->error = ret;
+			break;
+		}
+	}
+unlock:
+	mutex_unlock(&fe->lock);
+}
+
+static int rtl_fe_port_pol3_rebind_flow(struct rtl_fe *fe,
+					struct rtl_fe_flow *flow)
+{
+	u32 words[RTL_FE_ACTION_MAX_WORDS];
+	bool want_bound = false;
+	u8 want_slot = 0;
+	__le32 *slot;
+	int ret;
+
+	if (!flow->published || flow->deleting || !flow->input || !fe->te)
+		return 0;
+
+	if (!rtl_te_port_pol3_slot(fe->te, flow->input->source, &want_slot))
+		want_bound = true;
+
+	if (flow->pol3_bound == want_bound && flow->pol3_slot == want_slot)
+		return 0;
+
+	slot = (__le32 *)(fe->memory + RTL_FE_ACTION_OFFSET +
+			  flow->hash_index * RTL_FE_ACTION_BYTES);
+	memcpy(words, slot, sizeof(words));
+	rtl_fe_action_set_mode(words, RTL_FE_POL_VLD,
+			       flow->pol_owned || flow->pol_bound ||
+			       flow->pol2_bound || want_bound,
+			       fe->napt6_active);
+	rtl_fe_action_set_mode(words, RTL_FE_POL3_ID_EN, want_bound,
+			       fe->napt6_active);
+	rtl_fe_action_set_mode(words, RTL_FE_POL3_ID,
+			       want_bound ? want_slot : 0,
+			       fe->napt6_active);
+	memcpy(slot, words, sizeof(words));
+	dma_wmb();
+
+	flow->pol3_bound = want_bound;
+	flow->pol3_slot = want_slot;
+
+	ret = rtl_fe_cache_command(fe, flow->hash_index, flow->crc16, 1);
+	if (ret)
+		return ret;
+	return rtl_fe_age_write(fe, flow->hash_index, 1);
+}
+
+void rtl_fe_port_pol3_sync(struct rtl_fe *fe)
+{
+	struct rtl_fe_flow *flow;
+	int ret;
+
+	if (!fe)
+		return;
+
+	mutex_lock(&fe->lock);
+	if (!fe->enabled)
+		goto unlock;
+	ret = rtl_fe_cls_port_pol3_sync_locked(fe);
+	if (ret)
+		fe->error = ret;
+	list_for_each_entry(flow, &fe->flows, list) {
+		ret = rtl_fe_port_pol3_rebind_flow(fe, flow);
 		if (ret) {
 			fe->error = ret;
 			break;
@@ -4228,6 +4310,8 @@ static int rtl_fe_flows_show(struct seq_file *s, void *unused)
 			   rtl_fe_flow_pol_id(flow), flow->pol_host);
 		if (flow->pol2_bound)
 			seq_printf(s, " pol2=%u", flow->pol2_slot);
+		if (flow->pol3_bound)
+			seq_printf(s, " pol3=%u", flow->pol3_slot);
 		if (flow->mcast)
 			seq_printf(s, " mce=%u", flow->mcast_hw_index);
 		if (flow->mcast_l3)

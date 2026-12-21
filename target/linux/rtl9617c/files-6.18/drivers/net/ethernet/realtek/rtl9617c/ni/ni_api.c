@@ -263,6 +263,13 @@ int rtl9617c_ni_ets_to_weights(const struct tc_ets_qopt_offload *qopt,
 }
 EXPORT_SYMBOL_GPL(rtl9617c_ni_ets_to_weights);
 
+int rtl9617c_ni_pon_setup_tc(struct device *dev, enum tc_setup_type type,
+			     void *data)
+{
+	return rtl_ni_qos_setup_pon_tc(rtl_ni_from_dev(dev), type, data);
+}
+EXPORT_SYMBOL_GPL(rtl9617c_ni_pon_setup_tc);
+
 int rtl9617c_ni_fe_setup_tc(struct device *dev, struct net_device *netdev,
 			    enum tc_setup_type type, void *data)
 {

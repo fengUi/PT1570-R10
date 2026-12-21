@@ -2,11 +2,13 @@
 #include <linux/bitfield.h>
 #include <linux/debugfs.h>
 #include <linux/ethtool.h>
+#include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/math64.h>
 #include <linux/netdevice.h>
 #include <linux/phy.h>
 #include <linux/phylink.h>
+#include <linux/rcupdate.h>
 #include <linux/seq_file.h>
 #include <net/flow_offload.h>
 #include <net/pkt_cls.h>
@@ -19,6 +21,7 @@
 #include "ni_ext.h"
 
 #define NI_MAX_PORT_SLOTS		7
+#define NI_POL_PORT_SLOTS		8	/* ports 0..6 Ethernet + port 7 PON */
 #define NI_VOQ_NUM			8
 
 /* NI_HV_PT_RXMAC_CFG / TXMAC_CFG flow-control fields */
@@ -71,6 +74,7 @@
 #define TE_SHP_IPG_ETH_BYTES		20U
 
 #define POL_CTRL0_TYPE_MASK		GENMASK(2, 0)
+#define POL_CTRL0_PPS_MODE		BIT(4)
 #define POL_CTRL0_IPG_MASK		GENMASK(10, 6)
 #define POL_CTRL0_UPDATE_MODE		BIT(13)
 
@@ -81,10 +85,15 @@ struct rtl_ni_eee_state {
 	bool mac_lpi_active;
 };
 
+struct rtl_ni_pon_pol_ctx {
+	struct rtl9617c_ni *ni;
+};
+
 struct rtl_ni_qos_state {
 	bool fc_inited;
-	unsigned long police_cookie[NI_MAX_PORT_SLOTS];
-	bool police_active[NI_MAX_PORT_SLOTS];
+	unsigned long police_cookie[NI_POL_PORT_SLOTS];
+	bool police_active[NI_POL_PORT_SLOTS];
+	struct rtl_ni_pon_pol_ctx pon_pol;
 	u32 tbf_handle[NI_MAX_PORT_SLOTS];
 	u32 ets_handle[NI_MAX_PORT_SLOTS];
 	u32 ets_parent[NI_MAX_PORT_SLOTS];
@@ -482,58 +491,168 @@ static int l3te_port_shaper_set_locked(struct rtl9617c_ni *ni,
 	return l2te_wait_clear(ni, RTL_L3TE_SHP_PORT_ACCESS);
 }
 
-static int l2te_port_policer_set(struct rtl9617c_ni *ni, unsigned int port_id,
-				 bool enable, u64 cir_kbps, u64 pir_kbps,
-				 u32 burst_bytes)
+static void te_policer_pack_words(u64 cir_kbps, u64 pir_kbps, u32 burst_bytes,
+				  u32 *data0, u32 *data1, u32 *data2)
 {
 	u32 cir_m, cir_k, pir_m, pir_k, min_bs, cbs, pbs;
+
+	cir_kbps = clamp_t(u64, cir_kbps, 1ULL, 65535999ULL);
+	pir_kbps = clamp_t(u64, max(pir_kbps, cir_kbps), 1ULL, 65535999ULL);
+	cir_m = div_u64(cir_kbps, 1000ULL);
+	cir_k = (u32)(cir_kbps - (u64)cir_m * 1000ULL);
+	pir_m = div_u64(pir_kbps, 1000ULL);
+	pir_k = (u32)(pir_kbps - (u64)pir_m * 1000ULL);
+	min_bs = max_t(u32, 1U, (max(cir_m, pir_m) + 511U) >> 9);
+	cbs = clamp_t(u32, DIV_ROUND_UP(burst_bytes ?: 65536U, 256U),
+		      min_bs, 0xfffU);
+	pbs = cbs;
+
+	*data0 = (cir_k & 0x3ffU) | ((cir_m & 0xffffU) << 10) |
+		 ((cbs & 0x3fU) << 26);
+	*data1 = ((cbs >> 6) & 0x3fU) | ((pir_k & 0x3ffU) << 6) |
+		 ((pir_m & 0xffffU) << 16);
+	*data2 = pbs & 0xfffU;
+}
+
+static int l2te_port_policer_read_locked(struct rtl9617c_ni *ni,
+					 unsigned int port_id,
+					 u32 *data0, u32 *data1, u32 *data2)
+{
+	int ret;
+
+	if (port_id > 15)
+		return -EINVAL;
+
+	ret = l2te_wait_clear(ni, RTL_L2TE_POL_PORT_ACCESS);
+	if (ret)
+		return ret;
+
+	rtl_ni_write(ni, RTL_L2TE_POL_PORT_ACCESS,
+		     L2TE_ACC_BUSY | (port_id & 0xfU));
+	ret = l2te_wait_clear(ni, RTL_L2TE_POL_PORT_ACCESS);
+	if (ret)
+		return ret;
+
+	*data0 = rtl_ni_read(ni, RTL_L2TE_POL_PORT_DATA0);
+	*data1 = rtl_ni_read(ni, RTL_L2TE_POL_PORT_DATA1);
+	*data2 = rtl_ni_read(ni, RTL_L2TE_POL_PORT_DATA2);
+	return 0;
+}
+
+static int l2te_port_policer_set_locked(struct rtl9617c_ni *ni,
+					unsigned int port_id, bool enable,
+					u64 cir_kbps, u64 pir_kbps,
+					u32 burst_bytes)
+{
 	u32 data0, data1, data2, type;
 	int ret;
 
 	if (port_id > 15)
 		return -EINVAL;
 
-	cir_m = min_t(u64, div_u64(cir_kbps, 1000ULL), 0xffffU);
-	cir_k = min_t(u64, cir_kbps - (u64)cir_m * 1000ULL, 0x3ffU);
-	pir_m = min_t(u64, div_u64(pir_kbps, 1000ULL), 0xffffU);
-	pir_k = min_t(u64, pir_kbps - (u64)pir_m * 1000ULL, 0x3ffU);
-	min_bs = max_t(u32, 1U, (max(cir_m, pir_m) + 511U) >> 9);
-	cbs = clamp_t(u32, DIV_ROUND_UP(burst_bytes ?: 4096U, 256U),
-		      min_bs, 0xfffU);
-	pbs = cbs;
-
-	mutex_lock(&qos_lock);
 	ret = l2te_wait_clear(ni, RTL_L2TE_POL_PORT_ACCESS);
 	if (ret)
-		goto out;
+		return ret;
 
 	if (enable) {
-		data0 = (cir_k & 0x3ffU) | ((cir_m & 0xffffU) << 10) |
-			((cbs & 0x3fU) << 26);
-		data1 = ((cbs >> 6) & 0x3fU) | ((pir_k & 0x3ffU) << 6) |
-			((pir_m & 0xffffU) << 16);
-		data2 = pbs & 0xfffU;
+		regmap_update_bits(ni->regs, RTL_L2TE_GLB_CTRL,
+				   RTL_L2TE_GLB_POLICER_EN,
+				   RTL_L2TE_GLB_POLICER_EN);
+		te_policer_pack_words(cir_kbps, pir_kbps, burst_bytes,
+				      &data0, &data1, &data2);
 		rtl_ni_write(ni, RTL_L2TE_POL_PORT_DATA0, data0);
 		rtl_ni_write(ni, RTL_L2TE_POL_PORT_DATA1, data1);
 		rtl_ni_write(ni, RTL_L2TE_POL_PORT_DATA2, data2);
+		wmb();
 		rtl_ni_write(ni, RTL_L2TE_POL_PORT_ACCESS,
 			     L2TE_ACC_BUSY | L2TE_ACC_RBW_WRITE |
 			     (port_id & 0xfU));
 		ret = l2te_wait_clear(ni, RTL_L2TE_POL_PORT_ACCESS);
 		if (ret)
-			goto out;
+			return ret;
 	}
 
 	/* 1 = RFC2698 (trTCM dual-rate CIR+PIR), 2 = RFC2697 (srTCM single-rate) */
 	type = !enable ? 0U : ((pir_kbps > cir_kbps) ? 1U : 2U);
 	rtl_ni_rmw(ni, RTL_L2TE_POL_PORT_CTRL0(port_id),
-		   POL_CTRL0_TYPE_MASK | POL_CTRL0_IPG_MASK |
-		   POL_CTRL0_UPDATE_MODE,
+		   POL_CTRL0_TYPE_MASK | POL_CTRL0_PPS_MODE |
+		   POL_CTRL0_IPG_MASK | POL_CTRL0_UPDATE_MODE,
 		   FIELD_PREP(POL_CTRL0_TYPE_MASK, type) |
 		   FIELD_PREP(POL_CTRL0_IPG_MASK, 20));
-out:
-	mutex_unlock(&qos_lock);
-	return ret;
+	return 0;
+}
+
+static int l3te_port_policer_read_locked(struct rtl9617c_ni *ni,
+					 unsigned int port_id,
+					 u32 *data0, u32 *data1, u32 *data2)
+{
+	int ret;
+
+	if (port_id >= NI_POL_PORT_SLOTS)
+		return -EINVAL;
+
+	ret = l2te_wait_clear(ni, RTL_L3TE_POL_PORT_ACCESS);
+	if (ret)
+		return ret;
+
+	rtl_ni_write(ni, RTL_L3TE_POL_PORT_ACCESS,
+		     L2TE_ACC_BUSY | (port_id & 0x7U));
+	ret = l2te_wait_clear(ni, RTL_L3TE_POL_PORT_ACCESS);
+	if (ret)
+		return ret;
+
+	*data0 = rtl_ni_read(ni, RTL_L3TE_POL_PORT_DATA0);
+	*data1 = rtl_ni_read(ni, RTL_L3TE_POL_PORT_DATA1);
+	*data2 = rtl_ni_read(ni, RTL_L3TE_POL_PORT_DATA2);
+	return 0;
+}
+
+/*
+ * Program L3TE SrcPort policer (0x90cc..0x90f8, ports 0..7 = physical lspid).
+ * Required whenever NI RX bypasses L2FE directly into L3FE (hardware FE
+ * offload enabled), where L2TE_POL_PORT is skipped completely.
+ */
+static int l3te_port_policer_set_locked(struct rtl9617c_ni *ni,
+					unsigned int port_id, bool enable,
+					u64 cir_kbps, u64 pir_kbps,
+					u32 burst_bytes)
+{
+	u32 data0, data1, data2, type;
+	int ret;
+
+	if (port_id >= NI_POL_PORT_SLOTS)
+		return -EINVAL;
+
+	ret = l2te_wait_clear(ni, RTL_L3TE_POL_PORT_ACCESS);
+	if (ret)
+		return ret;
+
+	if (enable) {
+		ret = rtl_te_policer_ensure_ready(&ni->te);
+		if (ret)
+			return ret;
+		te_policer_pack_words(cir_kbps, pir_kbps, burst_bytes,
+				      &data0, &data1, &data2);
+		rtl_ni_write(ni, RTL_L3TE_POL_PORT_DATA0, data0);
+		rtl_ni_write(ni, RTL_L3TE_POL_PORT_DATA1, data1);
+		rtl_ni_write(ni, RTL_L3TE_POL_PORT_DATA2, data2);
+		wmb();
+		rtl_ni_write(ni, RTL_L3TE_POL_PORT_ACCESS,
+			     L2TE_ACC_BUSY | L2TE_ACC_RBW_WRITE |
+			     (port_id & 0x7U));
+		ret = l2te_wait_clear(ni, RTL_L3TE_POL_PORT_ACCESS);
+		if (ret)
+			return ret;
+	}
+
+	/* 1 = RFC2698 (trTCM dual-rate CIR+PIR), 2 = RFC2697 (srTCM single-rate) */
+	type = !enable ? 0U : ((pir_kbps > cir_kbps) ? 1U : 2U);
+	rtl_ni_rmw(ni, RTL_L3TE_POL_PORT_CTRL0(port_id),
+		   POL_CTRL0_TYPE_MASK | POL_CTRL0_PPS_MODE |
+		   POL_CTRL0_IPG_MASK | POL_CTRL0_UPDATE_MODE,
+		   FIELD_PREP(POL_CTRL0_TYPE_MASK, type) |
+		   FIELD_PREP(POL_CTRL0_IPG_MASK, 20));
+	return 0;
 }
 
 #define NI_LAN_DQ_PORT(id)	(8 + (id))
@@ -736,55 +855,114 @@ static int qos_setup_ets(struct rtl9617c_ni_port *port,
 	return ret;
 }
 
-static int qos_setup_flower(struct rtl9617c_ni_port *port,
-			    struct flow_cls_offload *f)
+static int qos_setup_flower_port(struct rtl9617c_ni *ni, unsigned int port_id,
+				 struct flow_cls_offload *f)
 {
 	const struct flow_action_entry *act;
 	u64 cir_kbps, pir_kbps, burst_bytes;
-	int i;
+	int i, ret = 0, ret_l3 = 0;
 
-	if (port->id >= NI_MAX_PORT_SLOTS)
+	if (!ni || !f || port_id >= NI_POL_PORT_SLOTS)
 		return -EOPNOTSUPP;
 
 	if (f->command == FLOW_CLS_DESTROY) {
-		if (qos_st.police_active[port->id] &&
-		    qos_st.police_cookie[port->id] == f->cookie) {
-			qos_st.police_active[port->id] = false;
-			qos_st.police_cookie[port->id] = 0;
-			return l2te_port_policer_set(port->ni, port->id, false,
-						     0, 0, 0);
+		bool need_fe_sync = false;
+
+		mutex_lock(&qos_lock);
+		if (qos_st.police_active[port_id] &&
+		    qos_st.police_cookie[port_id] == f->cookie) {
+			qos_st.police_active[port_id] = false;
+			qos_st.police_cookie[port_id] = 0;
+			ret = l2te_port_policer_set_locked(ni, port_id, false,
+							   0, 0, 0);
+			if (port_id == RTL_NI_PORT_PON) {
+				ret_l3 = l3te_port_policer_set_locked(ni,
+								      port_id,
+								      false,
+								      0, 0, 0);
+			} else {
+				ret_l3 = rtl_te_port_pol3_set(&ni->te, port_id,
+							      false, 0, 0, 0);
+				need_fe_sync = true;
+			}
+			if (!ret)
+				ret = ret_l3;
 		}
-		return 0;
+		mutex_unlock(&qos_lock);
+		if (need_fe_sync)
+			rtl_fe_port_pol3_sync(ni->fe);
+		return ret;
 	}
 
 	if (f->command != FLOW_CLS_REPLACE || !f->rule)
 		return -EOPNOTSUPP;
 
 	flow_action_for_each(i, act, &f->rule->action) {
+		bool need_fe_sync = false;
+
 		if (act->id != FLOW_ACTION_POLICE)
 			continue;
+		if (!act->police.rate_bytes_ps)
+			return -EOPNOTSUPP;
 
-		cir_kbps = div_u64(act->police.rate_bytes_ps * 8ULL, 1000ULL);
+		cir_kbps = max_t(u64,
+				 div_u64(act->police.rate_bytes_ps * 8ULL,
+					 1000ULL),
+				 1ULL);
 		pir_kbps = max(cir_kbps,
 			       div_u64(act->police.peakrate_bytes_ps * 8ULL,
 				       1000ULL));
-		burst_bytes = div_u64(act->police.rate_bytes_ps *
-				      PSCHED_NS2TICKS(act->police.burst),
-				      PSCHED_TICKS_PER_SEC);
-		qos_st.police_cookie[port->id] = f->cookie;
-		qos_st.police_active[port->id] = true;
-		return l2te_port_policer_set(port->ni, port->id, true,
-					     cir_kbps, pir_kbps,
-					     (u32)burst_bytes);
+		/* tcf_police_burst() already delivers act->police.burst in bytes. */
+		burst_bytes = act->police.burst;
+
+		mutex_lock(&qos_lock);
+		ret = l2te_port_policer_set_locked(ni, port_id, true,
+						   cir_kbps, pir_kbps,
+						   (u32)burst_bytes);
+		if (!ret) {
+			if (port_id == RTL_NI_PORT_PON) {
+				ret = l3te_port_policer_set_locked(ni, port_id,
+								   true,
+								   cir_kbps,
+								   pir_kbps,
+								   (u32)burst_bytes);
+			} else {
+				ret = rtl_te_port_pol3_set(&ni->te, port_id,
+							   true, cir_kbps,
+							   pir_kbps,
+							   (u32)burst_bytes);
+				if (!ret)
+					need_fe_sync = true;
+			}
+			if (ret && !qos_st.police_active[port_id])
+				l2te_port_policer_set_locked(ni, port_id,
+							     false, 0, 0, 0);
+		}
+		if (!ret) {
+			qos_st.police_cookie[port_id] = f->cookie;
+			qos_st.police_active[port_id] = true;
+		}
+		mutex_unlock(&qos_lock);
+		if (need_fe_sync)
+			rtl_fe_port_pol3_sync(ni->fe);
+		return ret;
 	}
 
 	return -EOPNOTSUPP;
 }
 
+static int qos_setup_flower(struct rtl9617c_ni_port *port,
+			    struct flow_cls_offload *f)
+{
+	if (!port)
+		return -EOPNOTSUPP;
+	return qos_setup_flower_port(port->ni, port->id, f);
+}
+
 static LIST_HEAD(rtl_ni_qos_block_cb_list);
 
 static int rtl_ni_qos_block_cb(enum tc_setup_type type, void *type_data,
-				 void *cb_priv)
+			       void *cb_priv)
 {
 	struct rtl9617c_ni_port *port = cb_priv;
 	struct flow_cls_offload *f = type_data;
@@ -793,6 +971,19 @@ static int rtl_ni_qos_block_cb(enum tc_setup_type type, void *type_data,
 		return -EOPNOTSUPP;
 
 	return qos_setup_flower(port, f);
+}
+
+static int rtl_ni_qos_pon_block_cb(enum tc_setup_type type, void *type_data,
+				   void *cb_priv)
+{
+	struct rtl_ni_pon_pol_ctx *ctx = cb_priv;
+	struct flow_cls_offload *f = type_data;
+
+	if (type != TC_SETUP_CLSFLOWER || !ctx || !ctx->ni || !f ||
+	    f->common.chain_index)
+		return -EOPNOTSUPP;
+
+	return qos_setup_flower_port(ctx->ni, RTL_NI_PORT_PON, f);
 }
 
 static int qos_setup_block(struct rtl9617c_ni_port *port,
@@ -804,6 +995,33 @@ static int qos_setup_block(struct rtl9617c_ni_port *port,
 	return flow_block_cb_setup_simple(f, &rtl_ni_qos_block_cb_list,
 					  rtl_ni_qos_block_cb,
 					  port, port, true);
+}
+
+int rtl_ni_qos_setup_pon_tc(struct rtl9617c_ni *ni, enum tc_setup_type type,
+			    void *type_data)
+{
+	struct flow_block_offload *f;
+
+	if (!ni)
+		return -EOPNOTSUPP;
+
+	switch (type) {
+	case TC_SETUP_CLSFLOWER:
+		return qos_setup_flower_port(ni, RTL_NI_PORT_PON, type_data);
+	case TC_SETUP_BLOCK:
+		f = type_data;
+		if (!f || f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
+			return -EOPNOTSUPP;
+		mutex_lock(&qos_lock);
+		qos_st.pon_pol.ni = ni;
+		mutex_unlock(&qos_lock);
+		return flow_block_cb_setup_simple(f, &rtl_ni_qos_block_cb_list,
+						  rtl_ni_qos_pon_block_cb,
+						  &qos_st.pon_pol,
+						  &qos_st.pon_pol, true);
+	default:
+		return -EOPNOTSUPP;
+	}
 }
 
 int rtl_ni_qos_setup_tc(struct rtl9617c_ni_port *port, enum tc_setup_type type,
@@ -913,11 +1131,116 @@ static const struct file_operations rtl_ni_qos_shaper_fops = {
 	.release = single_release,
 };
 
+static void te_policer_unpack_words(u32 data0, u32 data1, u32 data2,
+				    u64 *cir_kbps, u64 *pir_kbps,
+				    u32 *cbs, u32 *pbs)
+{
+	u32 cir_k = data0 & 0x3ffU;
+	u32 cir_m = (data0 >> 10) & 0xffffU;
+	u32 pir_k = (data1 >> 6) & 0x3ffU;
+	u32 pir_m = (data1 >> 16) & 0xffffU;
+
+	*cir_kbps = (u64)cir_m * 1000ULL + cir_k;
+	*pir_kbps = (u64)pir_m * 1000ULL + pir_k;
+	*cbs = ((data0 >> 26) & 0x3fU) | ((data1 & 0x3fU) << 6);
+	*pbs = data2 & 0xfffU;
+}
+
+static void rtl_ni_qos_policer_show_port(struct seq_file *m,
+					 struct rtl9617c_ni *ni,
+					 unsigned int id, const char *dev_name)
+{
+	u32 l2_ctrl, l3_ctrl, l2_type, l3_type = 0;
+	u32 l2_d0 = 0, l2_d1 = 0, l2_d2 = 0, l3_d0 = 0, l3_d1 = 0, l3_d2 = 0;
+	u64 l2_cir = 0, l2_pir = 0, l3_cir = 0, l3_pir = 0;
+	u32 l2_cbs = 0, l2_pbs = 0, l3_cbs = 0, l3_pbs = 0;
+	u8 pol3_slot = 0;
+
+	l2_ctrl = rtl_ni_read(ni, RTL_L2TE_POL_PORT_CTRL0(id));
+	l2_type = FIELD_GET(POL_CTRL0_TYPE_MASK, l2_ctrl);
+	if (l2_type &&
+	    !l2te_port_policer_read_locked(ni, id, &l2_d0, &l2_d1, &l2_d2))
+		te_policer_unpack_words(l2_d0, l2_d1, l2_d2,
+					&l2_cir, &l2_pir, &l2_cbs, &l2_pbs);
+
+	if (id == RTL_NI_PORT_PON) {
+		l3_ctrl = rtl_ni_read(ni, RTL_L3TE_POL_PORT_CTRL0(id));
+		l3_type = FIELD_GET(POL_CTRL0_TYPE_MASK, l3_ctrl);
+		if (l3_type &&
+		    !l3te_port_policer_read_locked(ni, id,
+						   &l3_d0, &l3_d1, &l3_d2))
+			te_policer_unpack_words(l3_d0, l3_d1, l3_d2,
+						&l3_cir, &l3_pir,
+						&l3_cbs, &l3_pbs);
+	} else {
+		rtl_te_port_pol3_read(&ni->te, id, &l3_type, &l3_cir, &l3_pir,
+				      &l3_cbs, &l3_pbs, &pol3_slot);
+	}
+
+	seq_printf(m,
+		   "port[%u] dev=%s active=%u l2te(type=%u cir=%llukbps pir=%llukbps cbs=%u) l3te(type=%u cir=%llukbps pir=%llukbps cbs=%u)",
+		   id, dev_name, qos_st.police_active[id] ? 1U : 0U,
+		   l2_type, l2_cir, l2_pir, l2_cbs,
+		   l3_type, l3_cir, l3_pir, l3_cbs);
+	if (id != RTL_NI_PORT_PON && pol3_slot)
+		seq_printf(m, " pol3_slot=%u", pol3_slot);
+	seq_putc(m, '\n');
+}
+
+static int rtl_ni_qos_policer_show(struct seq_file *m, void *unused)
+{
+	struct rtl9617c_ni *ni = m->private;
+	u32 l2_glb, l3_glb, pol_cfg, fe_pol_cfg, pol3_cfg;
+	unsigned int i;
+
+	mutex_lock(&qos_lock);
+	l2_glb = rtl_ni_read(ni, RTL_L2TE_GLB_CTRL);
+	l3_glb = rtl_ni_read(ni, RTL_TE_GLB_CTRL);
+	pol_cfg = rtl_ni_read(ni, L3TE_POL_GLB_CFG);
+	fe_pol_cfg = rtl_ni_read(ni, L3TE_FE_POL_GLB_CFG);
+	pol3_cfg = rtl_ni_read(ni, L3TE_POL_FLOW3_CFG(0));
+
+	seq_printf(m,
+		   "l2te_glb=0x%08x (pol_en=%u) l3te_glb=0x%08x (pol_en=%u) pol_cfg_9180=0x%08x fe_pol_cfg_30ac=0x%08x pol3_cfg_9184=0x%08x\n",
+		   l2_glb, !!(l2_glb & RTL_L2TE_GLB_POLICER_EN),
+		   l3_glb, !!(l3_glb & RTL_TE_GLB_POLICER_EN),
+		   pol_cfg, fe_pol_cfg, pol3_cfg);
+
+	for (i = 0; i < NI_MAX_PORT_SLOTS; i++) {
+		struct rtl9617c_ni_port *port = ni->ports[i];
+
+		if (!port)
+			continue;
+		rtl_ni_qos_policer_show_port(m, ni, i,
+					     port->dev ? port->dev->name : "-");
+	}
+
+	rtl_ni_qos_policer_show_port(m, ni, RTL_NI_PORT_PON, "pon0");
+
+	mutex_unlock(&qos_lock);
+	return 0;
+}
+
+static int rtl_ni_qos_policer_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, rtl_ni_qos_policer_show, inode->i_private);
+}
+
+static const struct file_operations rtl_ni_qos_policer_fops = {
+	.owner = THIS_MODULE,
+	.open = rtl_ni_qos_policer_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 void rtl_ni_qos_debugfs_init(struct rtl9617c_ni *ni, struct dentry *dir)
 {
 	if (!ni || IS_ERR_OR_NULL(dir))
 		return;
 	debugfs_create_file("shaper", 0400, dir, ni, &rtl_ni_qos_shaper_fops);
+	debugfs_create_file("port_policer", 0400, dir, ni,
+			    &rtl_ni_qos_policer_fops);
 }
 #else
 void rtl_ni_qos_debugfs_init(struct rtl9617c_ni *ni, struct dentry *dir)

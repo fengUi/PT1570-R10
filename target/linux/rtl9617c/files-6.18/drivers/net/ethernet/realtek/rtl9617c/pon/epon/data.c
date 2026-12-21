@@ -193,6 +193,12 @@ static int rtl_data_setup_tc(struct net_device *dev, enum tc_setup_type type, vo
 		return ret;
 	}
 
+	if (type == TC_SETUP_BLOCK || type == TC_SETUP_CLSFLOWER) {
+		if (port->llid)
+			return -EOPNOTSUPP;
+		return rtl9617c_ni_pon_setup_tc(port->pon->ni_dev, type, data);
+	}
+
 	return rtl9617c_ni_fe_setup_tc(port->pon->ni_dev, dev, type, data);
 }
 

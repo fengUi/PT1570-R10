@@ -199,6 +199,11 @@ struct rtl_fe_flow {
 	 */
 	u8 pol2_slot;
 	bool pol2_bound;
+	/* L3TE POL3 per-port ingress policer slot (1..7 for Ethernet ports
+	 * 0..6); orthogonal to POL1 and POL2 so all three coexist on one flow.
+	 */
+	u8 pol3_slot;
+	bool pol3_bound;
 	bool tunnel_owned;
 	u8 dual_index;
 	u16 l2tp_alt_sport;
