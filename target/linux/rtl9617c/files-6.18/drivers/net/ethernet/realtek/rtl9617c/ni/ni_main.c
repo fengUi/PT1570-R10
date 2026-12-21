@@ -1185,6 +1185,9 @@ static void rtl_ni_shutdown(struct platform_device *pdev)
 	if (!ni)
 		return;
 
+	if (IS_REACHABLE(CONFIG_RTL9617C_WIFI))
+		rtl_wifi_stop();
+	rtl_ni_qm_unregister_ni(ni);
 	rtl_ni_mib_exit(ni);
 	cancel_work_sync(&ni->tx_timeout_work);
 
@@ -1197,6 +1200,7 @@ static void rtl_ni_shutdown(struct platform_device *pdev)
 	}
 	rtnl_unlock();
 
+	rtl_ni_l2fe_unregister_ni();
 	cancel_work_sync(&ni->tx_timeout_work);
 	mutex_lock(&ni->lock);
 	if (ni->engine_started) {
@@ -1205,6 +1209,8 @@ static void rtl_ni_shutdown(struct platform_device *pdev)
 		ni->users = 0;
 	}
 	mutex_unlock(&ni->lock);
+	WRITE_ONCE(ni->tx_closing, true);
+	hrtimer_cancel(&ni->timer);
 }
 
 static void rtl_ni_remove(struct platform_device *pdev)
