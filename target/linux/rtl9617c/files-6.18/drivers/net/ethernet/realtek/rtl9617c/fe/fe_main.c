@@ -70,7 +70,7 @@ static const unsigned int rtl_fe_saved_regs[] = {
 	RTL_FE_ACTION_BASE_HIGH, RTL_FE_ACTION_BASE_LOW, RTL_FE_ACTION_SLOT_CFG,
 	RTL_FE_OVERFLOW_BASE_HIGH, RTL_FE_OVERFLOW_BASE_LOW,
 	RTL_FE_DEFAULT_SLOT_CFG, RTL_FE_DEFAULT_BASE_HIGH, RTL_FE_DEFAULT_BASE_LOW,
-	RTL_FE_HASH_CFG, RTL_FE_KEY_MASK_0, RTL_FE_KEY_MASK_1, RTL_FE_HASH_ENABLE,
+	RTL_FE_HASH_CFG, RTL_FE_KEY_MASK_0, RTL_FE_KEY_MASK_1, RTL_FE_HS_CACHE_MISC,
 	RTL_FE_CACHE_CFG, RTL_FE_ACTION_GROUP_CFG,
 	RTL_FE_LPB_CFG, RTL_FE_LPB_PROFILE,
 	RTL_FE_LPB_TABLE(0, 0), RTL_FE_LPB_TABLE(0, 1), RTL_FE_LPB_TABLE(0, 2),
@@ -78,16 +78,17 @@ static const unsigned int rtl_fe_saved_regs[] = {
 	RTL_FE_HASH_MODE, RTL_FE_SWO_TUPLE,
 	RTL_FE_KEY_PROFILE(1), RTL_FE_KEY_PROFILE(2), RTL_FE_KEY_PROFILE(3),
 	RTL_FE_KEY_PROFILE(4), RTL_FE_KEY_PROFILE(5), RTL_FE_KEY_PROFILE(6),
-	RTL_FE_KEY_PROFILE(7), RTL_FE_PARSER_CFG,
+	RTL_FE_KEY_PROFILE(7), RTL_FE_HS_DEFAULT_ACTION_0,
 	RTL_FE_ACTION_GROUP(0), RTL_FE_ACTION_GROUP(1), RTL_FE_ACTION_GROUP(2),
 	RTL_FE_ACTION_GROUP(3), RTL_FE_ACTION_GROUP(4),
 	RTL_L2TM_ES_CTRL, RTL_L2TM_ES_SCH_CFG0(13), RTL_L2TM_ES_VOQ3_0_W(13),
 	RTL_NI_GLB_NIRX_L3FE_DEMUX_CFG0,
-	RTL_FE_TPID0, RTL_FE_TPID1, RTL_FE_TPID2,
-	RTL_FE_PPP_PROTOCOL0, RTL_FE_PPP_PROTOCOL1, RTL_FE_CONTROL,
+	RTL_FE_TPID0, RTL_FE_TPID1, RTL_FE_PP_TPID_CTRL,
+	RTL_FE_PE_PPPOE_CFG, RTL_FE_PPP_PROTOCOL1, RTL_FE_CONTROL,
 	RTL_FE_MISS_TEMPLATE, RTL_FE_AXI_PATCH, RTL_FE_AXI_ID1_LIMIT,
 	RTL_FE_AXI_OUTSTANDING,
-	RTL_FE_PPP_CONFIG, RTL_FE_TABLE_CFG1, RTL_FE_TABLE_CFG0, RTL_FE_CAM_DATA_AUX,
+	RTL_FE_PE_MIB_CFG, RTL_FE_TABLE_CFG1, RTL_FE_TABLE_CFG0,
+	RTL_FE_PP_SPCL_PKT_DET_CFG,
 };
 
 static const unsigned int rtl_fe_bridge_masks[] = {
@@ -383,7 +384,8 @@ static int rtl_fe_prepare(struct rtl_fe *fe)
 	if (ret)
 		return ret;
 
-	rtl_fe_rmw(fe, RTL_FE_CAM_DATA_AUX, 0, RTL_FE_CAM_AUX_L4_CSUM);
+	rtl_fe_rmw(fe, RTL_FE_PP_SPCL_PKT_DET_CFG, 0,
+		   RTL_FE_PP_SPCL_L4_CSUM_CHK_EN);
 	rtl_fe_rmw(fe, RTL_FE_CONTROL, FE_CONTROL_ENABLE, 0);
 	rtl_fe_dma_tables(fe, lower_32_bits(fe->dma),
 			  (upper_32_bits(fe->dma) & 0xff) | 2);
@@ -395,7 +397,7 @@ static int rtl_fe_prepare(struct rtl_fe *fe)
 	if (ret)
 		return ret;
 
-	rtl_fe_write(fe, RTL_FE_PPP_PROTOCOL0, 0x11);
+	rtl_fe_write(fe, RTL_FE_PE_PPPOE_CFG, 0x11);
 	rtl_fe_write(fe, RTL_FE_PPP_PROTOCOL1, PPP_IP | PPP_IPV6 << 16);
 	/*
 	 * 0x30a4[17:12] is L3FE_GLB_GLB_CFG.mc_port (0x20 = 32, matching OEM
@@ -405,7 +407,7 @@ static int rtl_fe_prepare(struct rtl_fe *fe)
 	rtl_fe_rmw(fe, RTL_FE_TABLE_CFG0, GENMASK(17, 12),
 		   BIT(31) | (RTL_FE_MC_L3FE_LDPID << 12));
 	rtl_fe_rmw(fe, RTL_FE_CONTROL, FE_CONTROL_FIELDS, FE_CONTROL_INIT);
-	rtl_fe_rmw(fe, RTL_FE_PPP_CONFIG, 0, 0x1f00);
+	rtl_fe_rmw(fe, RTL_FE_PE_MIB_CFG, 0, 0x1f00);
 	rtl_fe_rmw(fe, RTL_FE_TABLE_CFG1, GENMASK(11, 0), 0xf21);
 
 	ret = rtl_fe_setup_lpb(fe);
@@ -440,10 +442,10 @@ static int rtl_fe_prepare(struct rtl_fe *fe)
 	rtl_fe_write(fe, RTL_FE_KEY_PROFILE(7),
 		     RTL_FE_MASK_WIFI_LEARN_PPPOE | (7 << 8));
 	rtl_fe_write(fe, RTL_FE_HASH_MODE, 8);
-	rtl_fe_write(fe, RTL_FE_PARSER_CFG, 0x020d0000);
+	rtl_fe_write(fe, RTL_FE_HS_DEFAULT_ACTION_0, 0x020d0000);
 	rtl_fe_write(fe, RTL_FE_TPID0, 0x88a88100);
 	rtl_fe_write(fe, RTL_FE_TPID1, 0x92009100);
-	rtl_fe_write(fe, RTL_FE_TPID2, 0x77);
+	rtl_fe_write(fe, RTL_FE_PP_TPID_CTRL, 0x77);
 
 	for (i = 0; i < FE_CAM_PROTOCOLS; i++) {
 		ret = rtl_fe_cam_protocol_get(fe, &fe->protocol_cam[i], i ? 8 : 2,
@@ -472,7 +474,7 @@ static int rtl_fe_restore(struct rtl_fe *fe)
 		return 0;
 
 	rtl_fe_rmw(fe, RTL_FE_CONTROL, FE_CONTROL_ENABLE, 0);
-	rtl_fe_write(fe, RTL_FE_HASH_ENABLE, 0);
+	rtl_fe_write(fe, RTL_FE_HS_CACHE_MISC, 0);
 	ret = rtl_fe_indirect(fe, RTL_FE_SYNC_CMD, 1);
 	if (ret)
 		return ret;

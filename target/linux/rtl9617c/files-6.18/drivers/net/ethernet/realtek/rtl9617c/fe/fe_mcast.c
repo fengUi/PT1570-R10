@@ -1682,7 +1682,7 @@ static int rtl_fe_mcast_show(struct seq_file *s, void *unused)
 		rtl_fe_write(fe, RTL_FE_GLB_DBG_SEL, RTL_FE_L3FE_PE_HDRA_HI);
 		l3pe_hi = rtl_fe_read(fe, RTL_FE_GLB_DBG_DATA);
 		seq_printf(s,
-			   "mc_pipe: cfg0=0x%08x ctrl=0x%08x demux2=0x%08x dpq2=0x%08x dpb=0x%x/0x%03x l3pe=%08x:%08x l2pp=%08x:%08x l2pe=%08x:%08x l2tm=%08x:%08x\n",
+			   "mc_pipe: cfg0=0x%08x ctrl=0x%08x demux2=0x%08x dpq2=0x%08x dpb=0x%x/0x%03x l3pe=%08x:%08x l2pp=%08x:%08x:%08x l2pe=%08x:%08x:%08x l2tm=%08x:%08x\n",
 			   rtl_fe_read(fe, RTL_FE_TABLE_CFG0),
 			   rtl_fe_read(fe, RTL_FE_CONTROL),
 			   rtl_fe_read(fe, RTL_NI_GLB_NIRX_L3FE_DEMUX_CFG2),
@@ -1690,8 +1690,10 @@ static int rtl_fe_mcast_show(struct seq_file *s, void *unused)
 			   rtl_fe_read(fe, RTL_L2FE_PP_DPB_CTRL), dpb0,
 			   l3pe_lo, l3pe_hi,
 			   rtl_fe_read(fe, RTL_L2FE_PP_HDRA_LO),
+			   rtl_fe_read(fe, RTL_L2FE_PP_HDRA_MID),
 			   rtl_fe_read(fe, RTL_L2FE_PP_HDRA_HI),
 			   rtl_fe_read(fe, RTL_L2FE_PE_HDRA_LO),
+			   rtl_fe_read(fe, RTL_L2FE_PE_HDRA_MID),
 			   rtl_fe_read(fe, RTL_L2FE_PE_HDRA_HI),
 			   rtl_fe_read(fe, RTL_L2TM_BM_TX_HDRA_LO),
 			   rtl_fe_read(fe, RTL_L2TM_BM_TX_HDRA_HI));

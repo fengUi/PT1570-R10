@@ -2353,7 +2353,8 @@ static void rtl_ni_qm_deliver(struct rtl_ni_rxq *rxq, struct sk_buff *skb,
 int rtl_ni_qm_poll(struct rtl_ni_rxq *rxq, int budget)
 {
 	struct rtl9617c_ni *ni = rxq->ni;
-	bool csum = rtl_ni_io_read(ni, RTL_FE_CAM_DATA_AUX) & RTL_FE_CAM_AUX_L4_CSUM;
+	bool csum = rtl_ni_io_read(ni, RTL_FE_PP_SPCL_PKT_DET_CFG) &
+		    RTL_FE_PP_SPCL_L4_CSUM_CHK_EN;
 	bool zc_en = READ_ONCE(rtl_ni_rx_zerocopy);
 	bool ace = READ_ONCE(rtl_ni_ace_rx);
 	u32 status_shift = rxq->id * RTL_NI_QM_VOQS;
