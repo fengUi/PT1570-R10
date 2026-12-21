@@ -134,16 +134,16 @@ static inline void rtl_xgpon_mac_parameters(const struct rtl_dq_io *io, int symm
 	io->write(io->context, 0x4804, 0x1543);
 	io->write(io->context, 0x480c, symmetric ? 0x200 : 0x100);
 	io->write(io->context, 0x4d00,
-		  (io->read(io->context, 0x4d00) & ~0xff1U) | 0xa0);
+		  (io->read(io->context, 0x4d00) & ~0x0f1U) | 0xa0);
 	io->write(io->context, 0x4d08, 80000);
 	io->write(io->context, 0x4d0c, 80000);
 	io->write(io->context, 0x4d10, 1000);
 	io->write(io->context, 0x4d14, 1000);
 	io->write(io->context, 0x4d18, 1000);
 	io->write(io->context, 0x4d04, 80008);
-	io->write(io->context, 0x4d30, io->read(io->context, 0x4d30) & ~0x77U);
-	io->write(io->context, 0x4d2c, 0x07a3dfff);
-	io->write(io->context, 0x4d28, 0x0fffffff);
+	io->write(io->context, 0x4d30, io->read(io->context, 0x4d30) & ~0x17U);
+	io->write(io->context, 0x4d2c, 0x07a3dfc2);
+	io->write(io->context, 0x4d28, 0x1fffffc2);
 	io->write(io->context, 0x4600,
 		  (io->read(io->context, 0x4600) & ~0xff0000c0U) | 0x04000040U);
 	/* Stock PLOAMU queue config selects no_empty bit0 and mode bit31. */
