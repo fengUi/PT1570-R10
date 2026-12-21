@@ -94,10 +94,12 @@ out:
 int rtl_pon_xgpon_ack_update(struct rtl9617c_pon *pon)
 {
 	const struct rtl_dq_io io = {pon, key_read, key_write, NULL};
+	unsigned int onu_id = pon->xgpon_omcc_ready ? pon->xgpon_omcc_id :
+		(readl(pon->mac + RTL_XGTC_412C) & 0xffff);
 
 	lockdep_assert_held(&pon->lock);
 	return rtl_xgpon_ack_no_message(&io, pon->omci_kdf, rtl_omci_cmac,
-		pon->xgpon_ploam_ik, readl(pon->mac + RTL_XGTC_412C) & 0xffff);
+		pon->xgpon_ploam_ik, onu_id);
 }
 
 int rtl_pon_xgpon_omci_key(struct rtl9617c_pon *pon, const u8 tag[8])

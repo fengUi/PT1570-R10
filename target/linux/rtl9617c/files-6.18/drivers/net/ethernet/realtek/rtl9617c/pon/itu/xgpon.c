@@ -91,18 +91,21 @@ int rtl_pon_xgpon_prepare_locked(struct rtl9617c_pon *pon)
 	msleep(100);
 	rtl_xgpon_mac_parameters(&io, symmetric);
 	rtl_xgpon_identity(&io, pon->xgpon_serial, pon->xgpon_registration);
-	/* Start without mappings from any preceding ONU session. */
-	for (index = 0; index < 32; index++) {
-		ret = rtl_xgpon_tcont_set(&io, index, RTL_XGPON_ALLOC_ID_INVALID, false, false);
+	/* Keep hardware-owned T-CONT 0 (default OMCC, omci_en=1) and GEM 0
+	 * intact, matching stock __aal_xgpon_clear_gem_tcont_tbl and
+	 * aal_xgpon_datapath_reset. */
+	for (index = 1; index < 32; index++) {
+		ret = rtl_xgpon_tcont_set(&io, index, RTL_XGPON_ALLOC_ID_INVALID, false, true);
 		if (ret)
 			goto unlock;
 	}
-	for (index = 0; index < 256; index++) {
+	for (index = 1; index < 256; index++) {
 		rtl_xgpon_downstream_gem_set(&io, index, 0, false, false);
 		ret = rtl_xgpon_upstream_gem_set(&io, index, 0, false, false, false);
 		if (ret)
 			goto unlock;
 	}
+	writel(0x10001, pon->mac + RTL_XGTC_402C);
 	writel(0x0002ffff, pon->optical_control + 4);
 	pon->mac_prepared = true;
 	dev_info(pon->dev, "%s MAC identity, ACTP and data blocks prepared\n",
@@ -292,7 +295,7 @@ void rtl_pon_xgpon_irq(struct rtl9617c_pon *pon)
 	u32 status[2], global, act, plmp, dsfp, state, key_control, transitions;
 	u8 order[2], packets[2][RTL_XGPON_PLOAM_BYTES];
 	unsigned int count, i;
-	bool was_active;
+	bool was_active, omcc_updated = false;
 	int ret = 0;
 
 	lockdep_assert_held(&pon->lock);
@@ -341,6 +344,11 @@ void rtl_pon_xgpon_irq(struct rtl9617c_pon *pon)
 		rtl_pon_update(pon->mac + RTL_XGTC_4E00, BIT(6), BIT(6));
 		rtl_pon_update(pon->mac + RTL_XGTC_4124, 3, 0);
 		rtl_pon_update(pon->mac + RTL_XGTC_4128, 3, 0);
+		rtl_pon_update(pon->mac + RTL_XGTC_4110, GENMASK(30, 17), 0);
+		for (i = 1; i < 8; i++) {
+			rtl_xgpon_downstream_gem_set(&io, i, 0, false, false);
+			rtl_xgpon_upstream_gem_set(&io, i, 0, false, false, false);
+		}
 	}
 	status[0] = readl(pon->mac + RTL_XGTC_4B28);
 	status[1] = readl(pon->mac + RTL_XGTC_4B2C);
@@ -373,12 +381,47 @@ void rtl_pon_xgpon_irq(struct rtl9617c_pon *pon)
 			if (!ret) {
 				pon->xgpon_omcc_id = onu_id;
 				pon->xgpon_omcc_ready = true;
+				omcc_updated = true;
 			}
 		}
 		if (ret)
 			pon->xgpon_activation_error = ret;
 	}
-	if ((transitions & BIT(12)) && pon->xgpon_key_ready) {
+	if (state == 3) {
+		rtl_pon_update(pon->mac + RTL_XGTC_4110, GENMASK(30, 17), 12000U << 17);
+		/* Match stock __xgpn_active_deactive_proc on O4->O5: program
+		 * both US and DS OMCC XGEMs 0..7 for the active ONU-ID. */
+		if ((transitions & BIT(17)) || !pon->xgpon_omcc_ready) {
+			unsigned int onu_id = pon->xgpon_omcc_ready ? pon->xgpon_omcc_id : 1023;
+			unsigned int index;
+
+			if (onu_id >= 1023 &&
+			    rtl_xgpon_tcont_alloc_get(&io, 0, &onu_id))
+				onu_id = 1023;
+			if (onu_id >= 1023)
+				onu_id = readl(pon->mac + RTL_XGTC_412C) & 0xffff;
+			if (onu_id < 1023) {
+				ret = 0;
+				for (index = 0; index < 8; index++) {
+					ret = rtl_xgpon_upstream_gem_set(&io, index, onu_id,
+									 true, false, false);
+					if (ret)
+						break;
+					rtl_xgpon_downstream_gem_set(&io, index, onu_id,
+								     true, false);
+				}
+				if (!ret) {
+					pon->xgpon_omcc_id = onu_id;
+					pon->xgpon_omcc_ready = true;
+					omcc_updated = true;
+				} else {
+					pon->xgpon_activation_error = ret;
+				}
+			}
+		}
+	}
+	if (pon->xgpon_key_ready &&
+	    ((transitions & (BIT(12) | BIT(17))) || omcc_updated)) {
 		ret = rtl_pon_xgpon_ack_update(pon);
 		if (ret) pon->xgpon_activation_error = ret;
 	}

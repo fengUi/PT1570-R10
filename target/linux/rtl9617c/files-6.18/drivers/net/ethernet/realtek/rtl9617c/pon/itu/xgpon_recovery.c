@@ -152,14 +152,18 @@ static int rtl_xgpon_mac_restore(const struct rtl_dq_io *io,
 	for (unsigned int i = 0; i < 256; i++) {
 		unsigned int us = saved->upstream[i], ds = saved->downstream[i];
 
-		if (us & (1U << 16)) {
-			ret = rtl_xgpon_upstream_gem_set(io, i, us & 65535, 1,
-				(us >> 17) & 1, (us >> 18) & 1);
-			if (ret)
-				return ret;
+		/* OMCC slots 0..7 are session-scoped and reprogrammed on the
+		 * next Assign_ONU-ID / O5 activation; only restore business GEMs. */
+		if (i >= 8) {
+			if (us & (1U << 16)) {
+				ret = rtl_xgpon_upstream_gem_set(io, i, us & 65535, 1,
+					(us >> 17) & 1, (us >> 18) & 1);
+				if (ret)
+					return ret;
+			}
+			if (ds & (1U << 17))
+				rtl_xgpon_downstream_gem_set(io, i, ds & 65535, 1, (ds >> 16) & 1);
 		}
-		if (ds & (1U << 17))
-			rtl_xgpon_downstream_gem_set(io, i, ds & 65535, 1, (ds >> 16) & 1);
 		ret = rtl_xgtc_table_restore(io, 0x9020, 0x9028, i,
 			saved->pdc[i], pdc_mask, 2);
 		if (ret)
@@ -390,14 +394,26 @@ void rtl_pon_xgpon_recovery(struct work_struct *work)
 		pon->xgpon_recovery_phase = 2;
 	}
 	if (pon->xgpon_recovery_phase == 2) {
+		unsigned int timed_out = 0;
+
+		/* Clear any stale flush latch before draining T-CONTs. */
+		rtl_pon_update(pon->mac + RTL_XGTC_4004, BIT(31), 0);
 		for (unsigned int index = 0; index < 32; index++) {
-			ret = readl_poll_timeout(pon->mac + RTL_XGTC_4004, status, !(status & BIT(31)), 10, 150000);
-			if (ret) goto retry;
-			rtl_pon_update(pon->mac + RTL_XGTC_4004, GENMASK(28, 24) | GENMASK(11, 8) | BIT(31),
-				(index << 24) | BIT(31));
-			ret = readl_poll_timeout(pon->mac + RTL_XGTC_4004, status, !(status & BIT(31)), 10, 150000);
-			if (ret) goto retry;
+			rtl_pon_update(pon->mac + RTL_XGTC_4004,
+				       GENMASK(28, 24) | GENMASK(11, 8) | BIT(31),
+				       (index << 24) | BIT(31));
+			if (readl_poll_timeout(pon->mac + RTL_XGTC_4004, status,
+					       !(status & BIT(31)), 10, 10000)) {
+				/* Stock aal_xgpon_tcont_flush explicitly clears
+				 * bit 31 on timeout and continues recovery. */
+				rtl_pon_update(pon->mac + RTL_XGTC_4004, BIT(31), 0);
+				timed_out++;
+			}
 		}
+		if (timed_out)
+			dev_warn_ratelimited(pon->dev,
+					     "XGTC T-CONT flush timed out on %u/32 entries; cleared flush bit\n",
+					     timed_out);
 		rtl_pon_ctrl_update(pon, BIT(8), 0);
 		msleep(5);
 		rtl_pon_ctrl_update(pon, BIT(8), BIT(8));
