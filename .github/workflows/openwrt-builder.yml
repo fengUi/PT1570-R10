@@ -28,7 +28,7 @@ on:
       profile:
         description: '机型（常用机型直接选；all=全部机型）'
         required: true
-        default: 'youhua_pt1570_r10_4ge'
+        default: 'youhua_pt1570_h10_ct_2p5g'
         type: choice
         options:
           # ---- taurus (RTL9617C / RTL9615C / RTL9607DM) ----
@@ -177,7 +177,7 @@ env:
 
   SOC: ${{ github.event.inputs.soc || 'taurus' }}
   # 机型：下拉选择优先，profile_custom 填了则覆盖（用于 all 之外的临时机型）
-  PROFILE: ${{ github.event.inputs.profile_custom || github.event.inputs.profile || 'youhua_pt1570_r10_4ge' }}
+  PROFILE: ${{ github.event.inputs.profile_custom || github.event.inputs.profile || 'youhua_pt1570_h10_ct_2p5g' }}
   CONFIG_NAME: ${{ github.event.inputs.config_file || 'auto' }}
 
   UPLOAD_BIN_DIR: false
