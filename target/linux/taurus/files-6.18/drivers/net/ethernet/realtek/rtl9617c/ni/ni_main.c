@@ -998,6 +998,7 @@ static int rtl_ni_probe(struct platform_device *pdev)
 			PTR_ERR(ni->regs));
 		return PTR_ERR(ni->regs);
 	}
+	rtl_ne_ind_init(&ni->ind, base);
 	ni->dma.base = devm_platform_ioremap_resource_byname(pdev, "dma");
 	if (IS_ERR(ni->dma.base)) {
 		dev_err(dev, "ioremap dma failed: %ld\n",
@@ -1156,7 +1157,7 @@ static int rtl_ni_probe(struct platform_device *pdev)
 	if (ret)
 		dev_warn(dev, "rtl_te_flow_init failed: %d\n", ret);
 
-	ni->fe = rtl_fe_create(dev, ni->regs, ni->fe_axi,
+	ni->fe = rtl_fe_create(dev, ni->regs, &ni->ind, ni->fe_axi,
 			       ni->qm.lan_dq_bufs > 0, &ni->te);
 	if (IS_ERR(ni->fe)) {
 		dev_err(dev, "rtl_fe_create failed: %ld\n", PTR_ERR(ni->fe));
@@ -1263,6 +1264,7 @@ static void rtl_ni_remove(struct platform_device *pdev)
 	rtl_te_flow_set_sync(&ni->te, NULL, NULL);
 	rtl_fe_destroy(ni->fe);
 	rtl_te_flow_exit(ni);
+	rtl_ne_ind_destroy(&ni->ind);
 }
 
 static const struct of_device_id rtl_ni_of_match[] = {

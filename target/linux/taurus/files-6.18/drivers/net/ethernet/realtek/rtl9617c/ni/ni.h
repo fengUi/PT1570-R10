@@ -18,6 +18,7 @@
 
 #include <linux/rtl9617c-wifi.h>
 
+#include "rtl9617c_ind.h"
 #include "rtl9617c_ni.h"
 #include "ni_te_flow.h"
 #include "rtl9617c_regs.h"
@@ -337,6 +338,7 @@ struct rtl9617c_ni {
 	struct device *dev;
 	void __iomem *base;
 	struct regmap *regs;
+	struct rtl_ne_ind ind;
 	struct regmap *glb;
 	u32 reset_off;
 	void __iomem *reset;
