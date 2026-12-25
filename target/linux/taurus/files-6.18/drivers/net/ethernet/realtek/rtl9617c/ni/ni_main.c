@@ -200,8 +200,14 @@ static void rtl_ni_irq_enable(struct rtl9617c_ni *ni, unsigned int cpu,
 			      bool enable)
 {
 	u32 mask = RTL_QM_EPP64_P_INT_EN(cpu);
+	u32 val = readl(ni->base + RTL_QM_EPP64_P3_0_INT_EN);
 
-	rtl_ni_rmw(ni, RTL_QM_EPP64_P3_0_INT_EN, mask, enable ? mask : 0);
+	if (enable)
+		val |= mask;
+	else
+		val &= ~mask;
+	writel(val, ni->base + RTL_QM_EPP64_P3_0_INT_EN);
+	readl(ni->base + RTL_QM_EPP64_P3_0_INT_EN);
 }
 
 static bool rtl_ni_is_port_dev(const struct rtl9617c_ni *ni,

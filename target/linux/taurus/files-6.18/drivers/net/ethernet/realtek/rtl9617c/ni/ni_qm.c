@@ -1980,6 +1980,7 @@ static void rtl_ni_qm_lan_dq_enable(struct rtl9617c_ni *ni, bool enable)
 int rtl_ni_qm_start(struct rtl9617c_ni *ni)
 {
 	struct rtl_ni_qm *qm = &ni->qm;
+	bool ace_rx = READ_ONCE(rtl_ni_ace_rx);
 	unsigned int c, i;
 	u32 val;
 	int ret;
@@ -2023,6 +2024,7 @@ int rtl_ni_qm_start(struct rtl9617c_ni *ni)
 		}
 		memset(rxq->ring, 0, RTL_NI_QM_RING_SIZE * RTL_NI_QM_VOQS);
 	}
+	dma_wmb();
 	rtl_ni_read(ni, RTL_QM_CPUEPP_FIFO_RDPTR(0));
 	rtl_ni_qm_axi_reorder(ni);
 
@@ -2049,8 +2051,10 @@ int rtl_ni_qm_start(struct rtl9617c_ni *ni)
 						QM_EQ_CFG2_BUFSZ_2048) |
 				     RTL_QM_EQ_CFG2_CPU_EQ |
 				     FIELD_PREP(RTL_QM_EQ_CFG2_REFILL_THS, 24));
-			rtl_ni_write(ni, cfg + 12, QM_EQ_CFG_DESC);
-			rtl_ni_write(ni, cfg + 16, 2);
+			rtl_ni_write(ni, cfg + 12,
+				     ace_rx ? QM_EQ_CFG_DESC :
+					      QM_EQ_CFG3_NONCPU);
+			rtl_ni_write(ni, cfg + 16, ace_rx ? 2 : 0);
 		}
 	}
 
@@ -2097,7 +2101,8 @@ int rtl_ni_qm_start(struct rtl9617c_ni *ni)
 	}
 	for (c = 0; c < qm->num_rxq; c++) {
 		ret = rtl_ni_qm_attribute(ni, QM_ATTRIBUTE_CPU_ENTRY + c,
-					  QM_ATTRIBUTE_CPU);
+					  ace_rx ? QM_ATTRIBUTE_CPU :
+						   QM_ATTRIBUTE_PE_NONACE);
 		if (ret)
 			return ret;
 	}

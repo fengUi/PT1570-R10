@@ -2723,6 +2723,18 @@ int rtl_fe_delete(struct rtl_fe *fe, struct rtl_fe_flow *flow)
 	int ret;
 
 	WRITE_ONCE(flow->deleting, true);
+	if (flow->published) {
+		/*
+		 * Zero the DDR hash CRC first so a cache miss can never reload
+		 * this slot, then evict the SRAM cache line, and clear the age
+		 * bit last so live packets cannot resurrect age != 0.
+		 */
+		((__le32 *)fe->memory)[flow->hash_index] = 0;
+		dma_wmb();
+		ret = rtl_fe_cache_command(fe, flow->hash_index, flow->crc16, 1);
+		if (ret)
+			goto retry;
+	}
 	if (flow->age_swept || flow->published) {
 		mutex_lock(&fe->age_lock);
 		if (flow->age_swept) {
@@ -2740,14 +2752,8 @@ int rtl_fe_delete(struct rtl_fe *fe, struct rtl_fe_flow *flow)
 		if (ret)
 			goto retry;
 	}
-	if (flow->published) {
-		ret = rtl_fe_cache_command(fe, flow->hash_index, flow->crc16, 1);
-		if (ret)
-			goto retry;
+	if (flow->published)
 		WRITE_ONCE(flow->published, false);
-	}
-	((__le32 *)fe->memory)[flow->hash_index] = 0;
-	dma_wmb();
 
 	if (flow->tunnel_owned || flow->l2tp_alt_sport) {
 		ret = rtl_fe_tunnel_teardown(fe, flow);
@@ -3447,6 +3453,7 @@ int rtl_fe_install(struct rtl_fe_port *port, struct rtl_fe_rule *data,
 	flow->kind = data->kind;
 	flow->input = data->input;
 	flow->output = data->output;
+	flow->binding = data->binding;
 	flow->lastused = jiffies;
 	flow->ethernet_bytes = data->ethernet_bytes;
 	flow->cos = data->action.cos;
@@ -3625,11 +3632,20 @@ int rtl_fe_install(struct rtl_fe_port *port, struct rtl_fe_rule *data,
 		rtl_fe_action_set_mode(action, RTL_FE_POL3_ID, flow->pol3_slot,
 				       fe->napt6_active);
 	}
-	((__le32 *)fe->memory)[index] = cpu_to_le32(crc32);
+	/*
+	 * Publish the 48-byte action before exposing the hash CRC32 in DDR,
+	 * and flush any stale SRAM cache entry before arming age so hardware
+	 * cannot execute a torn action on immediate same-tuple reinstall.
+	 */
 	memcpy(fe->memory + RTL_FE_ACTION_OFFSET + index * RTL_FE_ACTION_BYTES,
 	       action, sizeof(action));
 	dma_wmb();
+	((__le32 *)fe->memory)[index] = cpu_to_le32(crc32);
+	dma_wmb();
 	WRITE_ONCE(flow->published, true);
+	ret = rtl_fe_cache_command(fe, index, flow->crc16, 1);
+	if (ret)
+		goto rollback;
 	mutex_lock(&fe->age_lock);
 	ret = rtl_fe_age_write_locked(fe, index, 1);
 	if (!ret && (cookie || data->kind == RTL_FE_RULE_BRIDGE) &&
@@ -3714,10 +3730,15 @@ static int rtl_fe_stats(struct rtl_fe *fe, struct rtl_fe_flow *flow,
 	return 0;
 }
 
+struct rtl_fe_binding {
+	struct rtl_fe_port *port;
+};
+
 static int rtl_fe_block_cb(enum tc_setup_type type, void *type_data, void *priv)
 {
 	struct flow_cls_offload *cls = type_data;
-	struct rtl_fe_port *port = priv;
+	struct rtl_fe_binding *binding = priv;
+	struct rtl_fe_port *port = binding->port;
 	struct rtl_fe *fe = port->fe;
 	struct rtl_fe_rule data;
 	struct net_device *out_dev = NULL;
@@ -3792,8 +3813,10 @@ static int rtl_fe_block_cb(enum tc_setup_type type, void *type_data, void *priv)
 			ret = -EAGAIN;
 		} else {
 			ret = rtl_fe_parse_finish(port, &data, out_dev);
-			if (!ret)
+			if (!ret) {
+				data.binding = binding;
 				ret = rtl_fe_install(port, &data, cls->cookie, NULL);
+			}
 		}
 		break;
 	case FLOW_CLS_DESTROY:
@@ -3838,22 +3861,45 @@ static int rtl_fe_flush_locked(struct rtl_fe *fe, struct rtl_fe_port *port)
 	return ret;
 }
 
+static int rtl_fe_flush_binding_locked(struct rtl_fe *fe,
+				       struct rtl_fe_port *port,
+				       struct rtl_fe_binding *binding)
+{
+	struct rtl_fe_flow *flow, *next;
+	int err, ret = 0;
+
+	list_for_each_entry_safe(flow, next, &fe->flows, list) {
+		bool owned = flow->binding == binding;
+
+		if (owned)
+			flow->binding = NULL;
+		if (!owned && (port->bindings ||
+			       (flow->input != port && flow->output != port)))
+			continue;
+		err = rtl_fe_delete(fe, flow);
+		if (err && !ret)
+			ret = err;
+		cond_resched();
+	}
+	return ret;
+}
+
 static void rtl_fe_block_release(void *priv)
 {
-	struct rtl_fe_port *port = priv;
+	struct rtl_fe_binding *binding = priv;
+	struct rtl_fe_port *port = binding->port;
 	struct rtl_fe *fe = port->fe;
 	int ret;
 
 	mutex_lock(&fe->lock);
 	port->bindings--;
 	WRITE_ONCE(fe->bindings, fe->bindings - 1);
-	if (!port->bindings) {
-		ret = rtl_fe_flush_locked(fe, port);
-		if (ret)
-			fe->error = ret;
-	}
+	ret = rtl_fe_flush_binding_locked(fe, port, binding);
+	if (ret)
+		fe->error = ret;
 	rtl_fe_collect_ports(fe);
 	mutex_unlock(&fe->lock);
+	kfree(binding);
 }
 
 static struct flow_block_cb *
@@ -3927,11 +3973,22 @@ int rtl_fe_setup_tc(struct rtl_fe *fe, struct net_device *netdev,
 			ret = -EOPNOTSUPP;
 			break;
 		}
-		cb = flow_block_cb_alloc(rtl_fe_block_cb, port, port,
-					 rtl_fe_block_release);
-		if (IS_ERR(cb)) {
-			ret = PTR_ERR(cb);
-			break;
+		{
+			struct rtl_fe_binding *binding;
+
+			binding = kzalloc(sizeof(*binding), GFP_KERNEL);
+			if (!binding) {
+				ret = -ENOMEM;
+				break;
+			}
+			binding->port = port;
+			cb = flow_block_cb_alloc(rtl_fe_block_cb, port, binding,
+						 rtl_fe_block_release);
+			if (IS_ERR(cb)) {
+				kfree(binding);
+				ret = PTR_ERR(cb);
+				break;
+			}
 		}
 		flow_block_cb_incref(cb);
 		flow_block_cb_add(cb, block);
