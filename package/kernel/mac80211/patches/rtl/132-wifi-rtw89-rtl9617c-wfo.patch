@@ -786,7 +786,7 @@
  #include "util.h"
  
  #define SER_RECFG_TIMEOUT 1000
-@@ -448,6 +449,8 @@
+@@ -448,8 +449,12 @@
  	switch (evt) {
  	case SER_EV_STATE_IN:
  		rtw89_hci_recovery_complete(rtwdev);
@@ -794,8 +794,13 @@
 +			rtw89_wfo_attach(rtwdev);
  		clear_bit(RTW89_FLAG_SER_HANDLING, rtwdev->flags);
  		clear_bit(RTW89_FLAG_CRASH_SIMULATING, rtwdev->flags);
- 		if (test_bit(RTW89_FLAG_RUNNING, rtwdev->flags))
-@@ -464,6 +467,7 @@
+-		if (test_bit(RTW89_FLAG_RUNNING, rtwdev->flags))
++		if (test_bit(RTW89_FLAG_RUNNING, rtwdev->flags)) {
++			ieee80211_wake_queues(rtwdev->hw);
+ 			queue_work(rtwdev->txq_wq, &rtwdev->txq_work);
++		}
+ 		break;
+@@ -464,6 +469,7 @@
  		break;
  	case SER_EV_STATE_OUT:
  		set_bit(RTW89_FLAG_SER_HANDLING, rtwdev->flags);
@@ -805,7 +810,7 @@
  	default:
 --- /dev/null
 +++ b/drivers/net/wireless/realtek/rtw89/wfo.c
-@@ -0,0 +1,1971 @@
+@@ -0,0 +1,1980 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Minimal-invasive runtime registration interface and mac80211/rtw89 ABI
@@ -2070,11 +2075,20 @@
 +	ops = rcu_dereference_protected(wfo->ops,
 +					lockdep_is_held(&wfo->ctrl_mutex));
 +	if (ops && wfo->wfo_ctx && READ_ONCE(wfo->attached)) {
++		/* Freeze host TX and RX NAPI before clearing tx_active/rx_owned
++		 * so mac80211 and host NAPI cannot touch host PCIe rings while
++		 * hardware TXBD_DESA/RXBD_DESA still point at WFO DMA memory.
++		 */
++		ieee80211_stop_queues(rtwdev->hw);
++		rtw89_wfo_host_quiesce_irq_napi(wfo);
 +		WRITE_ONCE(wfo->tx_active, false);
 +		WRITE_ONCE(wfo->rx_owned, false);
 +		WRITE_ONCE(wfo->attached, false);
 +		synchronize_rcu();
 +		ops->detach(wfo->wfo_ctx, false);
++		if (!test_bit(RTW89_FLAG_RUNNING, rtwdev->flags) &&
++		    !test_bit(RTW89_FLAG_SER_HANDLING, rtwdev->flags))
++			ieee80211_wake_queues(rtwdev->hw);
 +	}
 +	mutex_unlock(&wfo->ctrl_mutex);
 +}
