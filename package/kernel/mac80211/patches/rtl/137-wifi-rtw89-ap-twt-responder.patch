@@ -1336,7 +1336,7 @@ index 0000000..043addd
 +
 +#endif
 diff --git a/drivers/net/wireless/realtek/rtw89/core.c b/drivers/net/wireless/realtek/rtw89/core.c
-index 419b879..f8eb469 100644
+index ddc576e..519c771 100644
 --- a/drivers/net/wireless/realtek/rtw89/core.c
 +++ b/drivers/net/wireless/realtek/rtw89/core.c
 @@ -48,6 +48,10 @@ bool rtw89_ap_spatial_reuse = true;
@@ -1350,7 +1350,7 @@ index 419b879..f8eb469 100644
  #define RTW89_DEF_CHAN(_freq, _hw_val, _flags, _band)	\
  	{ .center_freq = _freq, .hw_value = _hw_val, .flags = _flags, .band = _band, }
  #define RTW89_DEF_CHAN_2G(_freq, _hw_val)	\
-@@ -4895,6 +4899,10 @@ void rtw89_core_rx_pkt_hdl(struct rtw89_dev *rtwdev, const struct sk_buff *skb,
+@@ -4912,6 +4916,10 @@ void rtw89_core_rx_pkt_hdl(struct rtw89_dev *rtwdev, const struct sk_buff *skb,
  	struct rtw89_sta *rtwsta;
  	u8 macid = desc->mac_id;
  
@@ -1361,7 +1361,7 @@ index 419b879..f8eb469 100644
  	if (!refcount_read(&rtwdev->refcount_ap_info))
  		return;
  
-@@ -6512,6 +6520,7 @@ int rtw89_core_sta_link_remove(struct rtw89_dev *rtwdev,
+@@ -6529,6 +6537,7 @@ int rtw89_core_sta_link_remove(struct rtw89_dev *rtwdev,
  		if (vif->type == NL80211_IFTYPE_AP) {
  			rtw89_mac_bf_bfer_disassoc(rtwdev, rtwvif_link, rtwsta_link);
  			rtw89_phy_sta_tpc_clear_sta(rtwdev, rtwvif_link, rtwsta_link);
@@ -1369,7 +1369,7 @@ index 419b879..f8eb469 100644
  		}
  
  		ret = rtw89_fw_h2c_role_maintain(rtwdev, rtwvif_link, rtwsta_link,
-@@ -6693,6 +6702,8 @@ static void rtw89_init_he_cap(struct rtw89_dev *rtwdev,
+@@ -6710,6 +6719,8 @@ static void rtw89_init_he_cap(struct rtw89_dev *rtwdev,
  
  	he_cap->has_he = true;
  	mac_cap_info[0] = IEEE80211_HE_MAC_CAP0_HTC_HE;
@@ -1378,7 +1378,7 @@ index 419b879..f8eb469 100644
  	if (iftype == NL80211_IFTYPE_STATION)
  		mac_cap_info[1] = IEEE80211_HE_MAC_CAP1_TF_MAC_PAD_DUR_16US;
  	mac_cap_info[2] = IEEE80211_HE_MAC_CAP2_ALL_ACK |
-@@ -7270,6 +7281,7 @@ void rtw89_core_stop(struct rtw89_dev *rtwdev)
+@@ -7297,6 +7308,7 @@ void rtw89_core_stop(struct rtw89_dev *rtwdev)
  		return;
  
  	rtw89_mac_bf_bfer_stop(rtwdev);
@@ -1386,7 +1386,7 @@ index 419b879..f8eb469 100644
  	rtw89_phy_sta_tpc_stop(rtwdev);
  	rtw89_mac_sr_reset(rtwdev);
  	rtw89_phy_thermal_protect_reset(rtwdev);
-@@ -7281,6 +7293,7 @@ void rtw89_core_stop(struct rtw89_dev *rtwdev)
+@@ -7308,6 +7320,7 @@ void rtw89_core_stop(struct rtw89_dev *rtwdev)
  	synchronize_rcu();
  
  	wiphy_work_cancel(wiphy, &rtwdev->c2h_work);
@@ -1394,7 +1394,7 @@ index 419b879..f8eb469 100644
  	wiphy_work_cancel(wiphy, &rtwdev->cancel_6ghz_probe_work);
  	wiphy_work_cancel(wiphy, &btc->eapol_notify_work);
  	wiphy_work_cancel(wiphy, &btc->arp_notify_work);
-@@ -7309,6 +7322,7 @@ void rtw89_core_stop(struct rtw89_dev *rtwdev)
+@@ -7336,6 +7349,7 @@ void rtw89_core_stop(struct rtw89_dev *rtwdev)
  	rtw89_hci_flush_queues(rtwdev, BIT(rtwdev->hw->queues) - 1, true);
  	rtw89_mac_flush_txq(rtwdev, BIT(rtwdev->hw->queues) - 1, true);
  	rtw89_hci_stop(rtwdev);
@@ -1402,7 +1402,7 @@ index 419b879..f8eb469 100644
  	rtw89_hci_deinit(rtwdev);
  	rtw89_mac_pwr_off(rtwdev);
  	rtw89_hci_reset(rtwdev);
-@@ -7567,6 +7581,7 @@ int rtw89_core_init(struct rtw89_dev *rtwdev)
+@@ -7594,6 +7608,7 @@ int rtw89_core_init(struct rtw89_dev *rtwdev)
  	wiphy_work_init(&rtwdev->ips_work, rtw89_ips_work);
  	wiphy_work_init(&rtwdev->su_bfer.refresh_work,
  			rtw89_mac_bf_bfer_refresh_work);
@@ -1410,7 +1410,7 @@ index 419b879..f8eb469 100644
  	wiphy_work_init(&rtwdev->cancel_6ghz_probe_work, rtw89_cancel_6ghz_probe_work);
  	INIT_WORK(&rtwdev->load_firmware_work, rtw89_load_firmware_work);
  
-@@ -7610,6 +7625,7 @@ EXPORT_SYMBOL(rtw89_core_init);
+@@ -7637,6 +7652,7 @@ EXPORT_SYMBOL(rtw89_core_init);
  
  void rtw89_core_deinit(struct rtw89_dev *rtwdev)
  {
@@ -1418,7 +1418,7 @@ index 419b879..f8eb469 100644
  	rtw89_ser_deinit(rtwdev);
  	rtw89_unload_firmware(rtwdev);
  	__rtw89_fw_free_all_early_h2c(rtwdev);
-@@ -8405,6 +8421,26 @@ static int rtw89_ap_spatial_reuse_show(struct seq_file *m, void *v)
+@@ -8432,6 +8448,26 @@ static int rtw89_ap_spatial_reuse_show(struct seq_file *m, void *v)
  }
  DEFINE_SHOW_ATTRIBUTE(rtw89_ap_spatial_reuse);
  
@@ -1445,7 +1445,7 @@ index 419b879..f8eb469 100644
  static void rtw89_ap_debugfs_init(struct rtw89_dev *rtwdev)
  {
  	struct dentry *dir;
-@@ -8419,6 +8455,7 @@ static void rtw89_ap_debugfs_init(struct rtw89_dev *rtwdev)
+@@ -8446,6 +8482,7 @@ static void rtw89_ap_debugfs_init(struct rtw89_dev *rtwdev)
  	debugfs_create_file("sta_tpc", 0444, dir, rtwdev, &rtw89_ap_sta_tpc_fops);
  	debugfs_create_file("spatial_reuse", 0444, dir, rtwdev,
  			    &rtw89_ap_spatial_reuse_fops);
@@ -1454,7 +1454,7 @@ index 419b879..f8eb469 100644
  
  static void rtw89_ap_debugfs_exit(struct rtw89_dev *rtwdev)
 diff --git a/drivers/net/wireless/realtek/rtw89/core.h b/drivers/net/wireless/realtek/rtw89/core.h
-index d57ea19..9a3d379 100644
+index 533b4f9..a3c5b8f 100644
 --- a/drivers/net/wireless/realtek/rtw89/core.h
 +++ b/drivers/net/wireless/realtek/rtw89/core.h
 @@ -16,6 +16,8 @@
@@ -1466,7 +1466,7 @@ index d57ea19..9a3d379 100644
  struct rtw89_dev;
  struct rtw89_pci_info;
  struct rtw89_usb_info;
-@@ -6704,6 +6706,7 @@ struct rtw89_dev {
+@@ -6709,6 +6711,7 @@ struct rtw89_dev {
  
  	struct rtw89_su_bfer_info su_bfer;
  	struct rtw89_ap_sr_info ap_sr;
@@ -1474,7 +1474,7 @@ index d57ea19..9a3d379 100644
  	u8 sta_tpc_master_mask;
  #if defined(CONFIG_DEBUG_FS) && !defined(CPTCFG_RTW89_DEBUGFS)
  	struct dentry *ap_debugfs_dir;
-@@ -8208,6 +8211,7 @@ extern bool rtw89_ap_sta_tpc;
+@@ -8213,6 +8216,7 @@ extern bool rtw89_ap_sta_tpc;
  extern bool rtw89_ap_sta_tpc_8852c;
  extern bool rtw89_ap_bss_color_detect;
  extern bool rtw89_ap_spatial_reuse;
@@ -1482,7 +1482,7 @@ index d57ea19..9a3d379 100644
  
  static inline bool rtw89_ap_su_bfer_supported(struct rtw89_dev *rtwdev)
  {
-@@ -8242,6 +8246,28 @@ static inline bool rtw89_ap_spatial_reuse_supported(struct rtw89_dev *rtwdev)
+@@ -8247,6 +8251,28 @@ static inline bool rtw89_ap_spatial_reuse_supported(struct rtw89_dev *rtwdev)
  	       rtw89_is_rtl8852c_mac(rtwdev);
  }
  
@@ -1555,10 +1555,10 @@ index b221db7..c39d744 100644
  
  void rtw89_debugfs_init(struct rtw89_dev *rtwdev)
 diff --git a/drivers/net/wireless/realtek/rtw89/fw.h b/drivers/net/wireless/realtek/rtw89/fw.h
-index 8f87878..892a1e4 100644
+index a0d2d8f..d648b3e 100644
 --- a/drivers/net/wireless/realtek/rtw89/fw.h
 +++ b/drivers/net/wireless/realtek/rtw89/fw.h
-@@ -4254,6 +4254,56 @@ struct rtw89_c2h_pwr_int_notify {
+@@ -4253,6 +4253,56 @@ struct rtw89_c2h_pwr_int_notify {
  #define RTW89_C2H_PWR_INT_NOTIFY_W2_MACID GENMASK(15, 0)
  #define RTW89_C2H_PWR_INT_NOTIFY_W2_PWR_STATUS BIT(16)
  
@@ -1615,7 +1615,7 @@ index 8f87878..892a1e4 100644
  struct rtw89_h2c_tx_duty {
  	__le32 w0;
  	__le32 w1;
-@@ -4733,6 +4783,12 @@ enum rtw89_ps_h2c_func {
+@@ -4732,6 +4782,12 @@ enum rtw89_ps_h2c_func {
  #define H2C_CL_MAC_FWDL		0x3
  #define H2C_FUNC_MAC_FWHDR_DL		0x0
  
@@ -1629,7 +1629,7 @@ index 8f87878..892a1e4 100644
  #define H2C_CL_MAC_FR_EXCHG		0x5
  #define H2C_FUNC_MAC_CCTLINFO_UD	0x2
 diff --git a/drivers/net/wireless/realtek/rtw89/mac.c b/drivers/net/wireless/realtek/rtw89/mac.c
-index 39373f1..3247761 100644
+index b27def1..9c1c27c 100644
 --- a/drivers/net/wireless/realtek/rtw89/mac.c
 +++ b/drivers/net/wireless/realtek/rtw89/mac.c
 @@ -6190,6 +6190,12 @@ void (* const rtw89_mac_c2h_ap_handler[])(struct rtw89_dev *rtwdev,
@@ -1688,10 +1688,10 @@ index 07ae6cb..44c4956 100644
  	RTW89_MAC_C2H_FUNC_PWR_INT_NOTIFY = 0,
  
 diff --git a/drivers/net/wireless/realtek/rtw89/mac80211.c b/drivers/net/wireless/realtek/rtw89/mac80211.c
-index 2b8144d..8644684 100644
+index 3dd9849..4ae2b39 100644
 --- a/drivers/net/wireless/realtek/rtw89/mac80211.c
 +++ b/drivers/net/wireless/realtek/rtw89/mac80211.c
-@@ -1179,6 +1179,7 @@ void rtw89_ops_stop_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -1215,6 +1215,7 @@ void rtw89_ops_stop_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  	}
  
  	rtw89_wfo_vif_down(rtwdev, vif);
@@ -1699,7 +1699,7 @@ index 2b8144d..8644684 100644
  
  	if (RTW89_CHK_FW_FEATURE(NOTIFY_AP_INFO, &rtwdev->fw))
  		rtw89_fw_h2c_ap_info_refcount(rtwdev, false);
-@@ -2753,6 +2754,8 @@ const struct ieee80211_ops rtw89_ops = {
+@@ -2791,6 +2792,8 @@ const struct ieee80211_ops rtw89_ops = {
  	.set_sar_specs		= rtw89_ops_set_sar_specs,
  	.link_sta_rc_update	= rtw89_ops_sta_rc_update,
  	.set_tid_config		= rtw89_ops_set_tid_config,
