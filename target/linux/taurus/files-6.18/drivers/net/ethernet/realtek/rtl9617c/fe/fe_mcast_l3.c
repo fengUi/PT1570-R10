@@ -1520,6 +1520,20 @@ static bool rtl_fe_mcast_l3_extract_ports(struct sk_buff *skb,
 	return true;
 }
 
+static bool __maybe_unused
+rtl_fe_mcast_l3_gso_unsupported(const struct sk_buff *skb)
+{
+	unsigned int gso_type;
+
+	if (!skb_is_gso(skb))
+		return false;
+	if (skb->encapsulation)
+		return true;
+	gso_type = skb_shinfo(skb)->gso_type;
+	return !(gso_type & SKB_GSO_UDP_L4) ||
+	       (gso_type & ~(SKB_GSO_UDP_L4 | SKB_GSO_FRAGLIST));
+}
+
 static unsigned int rtl_fe_mcast_l3_hook_v4(void *priv, struct sk_buff *skb,
 					    const struct nf_hook_state *state)
 {
@@ -1532,7 +1546,7 @@ static unsigned int rtl_fe_mcast_l3_hook_v4(void *priv, struct sk_buff *skb,
 	if (!rtl_fe_mcast_hw_enabled() || !rtl_fe_is_enabled(l3->fe) ||
 	    !rtl_fe_has_bindings(l3->fe) || !atomic_read(&l3->route_count))
 		return NF_ACCEPT;
-	if (!state->in || !state->out || skb_is_gso(skb) ||
+	if (!state->in || !state->out || rtl_fe_mcast_l3_gso_unsupported(skb) ||
 	    skb_vlan_tag_present(skb) || !(IPCB(skb)->flags & IPSKB_FORWARDED))
 		return NF_ACCEPT;
 	if (!pskb_may_pull(skb, sizeof(*iph)))
@@ -1585,7 +1599,7 @@ static unsigned int rtl_fe_mcast_l3_hook_v6(void *priv, struct sk_buff *skb,
 	if (!rtl_fe_mcast_hw_enabled() || !rtl_fe_is_enabled(l3->fe) ||
 	    !rtl_fe_has_bindings(l3->fe) || !atomic_read(&l3->route_count))
 		return NF_ACCEPT;
-	if (!state->in || !state->out || skb_is_gso(skb) ||
+	if (!state->in || !state->out || rtl_fe_mcast_l3_gso_unsupported(skb) ||
 	    skb_vlan_tag_present(skb) ||
 	    !(IP6CB(skb)->flags & IP6SKB_FORWARDED))
 		return NF_ACCEPT;
