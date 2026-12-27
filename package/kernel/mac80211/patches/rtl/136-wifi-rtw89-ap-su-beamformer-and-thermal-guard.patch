@@ -1083,7 +1083,7 @@ index 71fa4e7..39373f1 100644
 +		is_he = true;
 +		ng16 = !!(link_sta->he_cap.he_cap_elem.phy_cap_info[5] &
 +			  IEEE80211_HE_PHY_CAP5_NG16_SU_FEEDBACK);
-+	} else if (link_sta->vht_cap.vht_supported &&
++	} else if (!link_sta->he_cap.has_he && link_sta->vht_cap.vht_supported &&
 +		   (link_sta->vht_cap.cap & IEEE80211_VHT_CAP_SU_BEAMFORMEE_CAPABLE)) {
 +		bfee_cap = true;
 +		is_he = false;
@@ -2262,7 +2262,7 @@ index 5a1ed2c..554f30f 100644
  }
  
  void rtw89_phy_ra_update_sta(struct rtw89_dev *rtwdev, struct ieee80211_sta *sta,
-@@ -6128,6 +6135,452 @@ static void rtw89_phy_antdiv_init(struct rtw89_dev *rtwdev)
+@@ -6128,6 +6135,457 @@ static void rtw89_phy_antdiv_init(struct rtw89_dev *rtwdev)
  	rtw89_phy_antdiv_reg_init(rtwdev);
  }
  
@@ -2646,8 +2646,8 @@ index 5a1ed2c..554f30f 100644
 +	rtw89_sta_for_each_link(rtwsta, rtwsta_link, link_id) {
 +		struct rtw89_vif_link *rtwvif_link = rtwsta_link->rtwvif_link;
 +		struct ieee80211_vif *vif;
-+		u8 rssi_raw;
-+		s8 avg_rssi;
++		u8 rssi_raw, rssi_a_raw, rssi_b_raw;
++		s8 avg_rssi, rssi_a, rssi_b;
 +		u32 hw_reg = 0;
 +
 +		if (!rtwvif_link)
@@ -2659,6 +2659,10 @@ index 5a1ed2c..554f30f 100644
 +
 +		rssi_raw = ewma_rssi_read(&rtwsta_link->avg_rssi);
 +		avg_rssi = rssi_raw ? RTW89_RSSI_RAW_TO_DBM(rssi_raw) : 0;
++		rssi_a_raw = ewma_rssi_read(&rtwsta_link->rssi[RF_PATH_A]);
++		rssi_b_raw = ewma_rssi_read(&rtwsta_link->rssi[RF_PATH_B]);
++		rssi_a = rssi_a_raw ? RTW89_RSSI_RAW_TO_DBM(rssi_a_raw) : 0;
++		rssi_b = rssi_b_raw ? RTW89_RSSI_RAW_TO_DBM(rssi_b_raw) : 0;
 +
 +		if (iter->running && rtw89_is_rtl8852c_mac(rtwdev))
 +			rtw89_mac_txpwr_read32(rtwdev, rtwvif_link->phy_idx,
@@ -2667,8 +2671,9 @@ index 5a1ed2c..554f30f 100644
 +					       &hw_reg);
 +
 +		iter->p += scnprintf(iter->p, iter->end - iter->p,
-+				     "sta[%pM]: mac_id=%u avg_rssi=%d dBm lv=%u cap=%d dBm hw_0x%04x=0x%08x\n",
++				     "sta[%pM]: mac_id=%u avg_rssi=%d [%d,%d] dBm lv=%u cap=%d dBm hw_0x%04x=0x%08x\n",
 +				     sta->addr, rtwsta_link->mac_id, avg_rssi,
++				     rssi_a, rssi_b,
 +				     rtwsta_link->tpc_lv,
 +				     rtwsta_link->tpc_cap_dbm,
 +				     R_AX_PWR_MACID_LMT_TABLE0 +
@@ -2715,7 +2720,7 @@ index 5a1ed2c..554f30f 100644
  static void rtw89_phy_thermal_protect(struct rtw89_dev *rtwdev)
  {
  	struct rtw89_phy_stat *phystat = &rtwdev->phystat;
-@@ -6135,8 +6588,35 @@ static void rtw89_phy_thermal_protect(struct rtw89_dev *rtwdev)
+@@ -6135,8 +6593,35 @@ static void rtw89_phy_thermal_protect(struct rtw89_dev *rtwdev)
  	u8 th_max = phystat->last_thermal_max;
  	u8 lv = hal->thermal_prot_lv;
  
