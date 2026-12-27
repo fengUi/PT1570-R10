@@ -4123,8 +4123,9 @@ int rtl_fe_wifi_peer_route(struct rtl_fe *fe, struct net_device *netdev,
 	u32 words[RTL_FE_ACTION_MAX_WORDS];
 	struct rtl_fe_wifi_peer *peer;
 	struct rtl_fe_port *port;
-	struct rtl_fe_flow *flow;
+	struct rtl_fe_flow *flow, *next;
 	__le32 *slot;
+	bool mcast_invalidate = false;
 	int ret = 0;
 
 	if (!fe)
@@ -4146,32 +4147,48 @@ int rtl_fe_wifi_peer_route(struct rtl_fe *fe, struct net_device *netdev,
 		peer->port = port;
 		ether_addr_copy(peer->address, address);
 		list_add_tail(&peer->list, &fe->wifi_peers);
+		mcast_invalidate = true;
 	}
-	if (destination)
+	if (destination) {
+		if (peer->destination != destination)
+			mcast_invalidate = true;
 		peer->destination = destination;
-	list_for_each_entry(flow, &fe->flows, list) {
-		if (!flow->installed || flow->deleting || flow->mcast || flow->output != port ||
+	} else if (peer) {
+		mcast_invalidate = true;
+	}
+	list_for_each_entry_safe(flow, next, &fe->flows, list) {
+		int err;
+
+		if (!flow->installed || flow->deleting || flow->mcast ||
+		    flow->output != port ||
 		    (!rtl_fe_wifi_port_routed(port) &&
 		     !ether_addr_equal(flow->destination, address)))
 			continue;
-		ret = rtl_fe_age_write(fe, flow->hash_index, 0);
-		if (ret)
-			goto unlock;
-		ret = rtl_fe_cache_command(fe, flow->hash_index, flow->crc16, 1);
-		if (ret)
-			goto unlock;
-		slot = (__le32 *)(fe->memory + RTL_FE_ACTION_OFFSET +
-				  flow->hash_index * RTL_FE_ACTION_BYTES);
-		memcpy(words, slot, sizeof(words));
-		rtl_fe_action_set_mode(words, RTL_FE_MCGID,
-				       destination ? destination :
-						     port->destination,
-				       fe->napt6_active);
-		memcpy(slot, words, sizeof(words));
-		dma_wmb();
-		ret = rtl_fe_age_write(fe, flow->hash_index, 1);
-		if (ret)
-			goto unlock;
+		err = rtl_fe_age_write(fe, flow->hash_index, 0);
+		if (!err)
+			err = rtl_fe_cache_command(fe, flow->hash_index,
+						   flow->crc16, 1);
+		if (!err) {
+			slot = (__le32 *)(fe->memory + RTL_FE_ACTION_OFFSET +
+					  flow->hash_index *
+					  RTL_FE_ACTION_BYTES);
+			memcpy(words, slot, sizeof(words));
+			rtl_fe_action_set_mode(words, RTL_FE_MCGID,
+					       destination ? destination :
+							     port->destination,
+					       fe->napt6_active);
+			memcpy(slot, words, sizeof(words));
+			dma_wmb();
+			err = rtl_fe_age_write(fe, flow->hash_index, 1);
+		}
+		if (err) {
+			int del_err = rtl_fe_delete(fe, flow);
+
+			if (del_err)
+				fe->error = del_err;
+			if (!ret)
+				ret = err;
+		}
 	}
 	if (!destination && peer) {
 		list_del(&peer->list);
@@ -4179,6 +4196,8 @@ int rtl_fe_wifi_peer_route(struct rtl_fe *fe, struct net_device *netdev,
 	}
 unlock:
 	mutex_unlock(&fe->lock);
+	if (mcast_invalidate)
+		rtl_fe_mcast_l3_invalidate(fe, false);
 	return ret;
 }
 
