@@ -305,7 +305,7 @@ index 616addd..da2e7f3 100644
  void rtw89_release_mac_id(struct rtw89_dev *rtwdev, u8 mac_id);
  void rtw89_init_vif(struct rtw89_dev *rtwdev, struct rtw89_vif *rtwvif,
 diff --git a/drivers/net/wireless/realtek/rtw89/mac80211.c b/drivers/net/wireless/realtek/rtw89/mac80211.c
-index 0f8ca03..741460b 100644
+index 0f8ca03..8525a9a 100644
 --- a/drivers/net/wireless/realtek/rtw89/mac80211.c
 +++ b/drivers/net/wireless/realtek/rtw89/mac80211.c
 @@ -2,6 +2,10 @@
@@ -582,16 +582,17 @@ index 0f8ca03..741460b 100644
  		rtw89_mac_flush_txq(rtwdev, queues, drop);
  }
  
-@@ -1429,6 +1540,8 @@ static void rtw89_ops_sta_rc_update(struct ieee80211_hw *hw,
+@@ -1429,6 +1540,9 @@ static void rtw89_ops_sta_rc_update(struct ieee80211_hw *hw,
  		return;
  
  	rtw89_phy_ra_update_sta_link(rtwdev, rtwsta_link, changed);
-+	if (changed & IEEE80211_RC_BW_CHANGED)
++	if (changed & (IEEE80211_RC_BW_CHANGED | IEEE80211_RC_SMPS_CHANGED |
++		       IEEE80211_RC_NSS_CHANGED))
 +		rtw89_wfo_sta_bw_update(rtwdev, vif, link_sta->sta);
  }
  
  static int rtw89_ops_add_chanctx(struct ieee80211_hw *hw,
-@@ -1573,6 +1686,20 @@ static void rtw89_ops_channel_switch_beacon(struct ieee80211_hw *hw,
+@@ -1573,6 +1687,20 @@ static void rtw89_ops_channel_switch_beacon(struct ieee80211_hw *hw,
  	wiphy_delayed_work_queue(hw->wiphy, &rtwvif_link->csa_beacon_work, 0);
  }
  
@@ -612,7 +613,7 @@ index 0f8ca03..741460b 100644
  static int rtw89_ops_post_channel_switch(struct ieee80211_hw *hw,
  					 struct ieee80211_vif *vif,
  					 struct ieee80211_bss_conf *link_conf)
-@@ -1585,18 +1712,33 @@ static int rtw89_ops_post_channel_switch(struct ieee80211_hw *hw,
+@@ -1585,18 +1713,33 @@ static int rtw89_ops_post_channel_switch(struct ieee80211_hw *hw,
  
  	rtwvif_link = rtwvif->links[link_conf->link_id];
  	if (unlikely(!rtwvif_link)) {
@@ -646,7 +647,7 @@ index 0f8ca03..741460b 100644
  static int rtw89_ops_remain_on_channel(struct ieee80211_hw *hw,
  				       struct ieee80211_vif *vif,
  				       struct ieee80211_channel *chan,
-@@ -2195,7 +2337,164 @@ static int rtw89_ops_get_txpower(struct ieee80211_hw *hw,
+@@ -2195,7 +2338,164 @@ static int rtw89_ops_get_txpower(struct ieee80211_hw *hw,
  	return 0;
  }
  
@@ -811,7 +812,7 @@ index 0f8ca03..741460b 100644
  	.tx			= rtw89_ops_tx,
  	.wake_tx_queue		= rtw89_ops_wake_tx_queue,
  	.start			= rtw89_ops_start,
-@@ -2212,6 +2511,9 @@ const struct ieee80211_ops rtw89_ops = {
+@@ -2212,6 +2512,9 @@ const struct ieee80211_ops rtw89_ops = {
  	.set_tim		= rtw89_ops_set_tim,
  	.conf_tx		= rtw89_ops_conf_tx,
  	.sta_state		= rtw89_ops_sta_state,
@@ -821,7 +822,7 @@ index 0f8ca03..741460b 100644
  	.set_key		= rtw89_ops_set_key,
  	.ampdu_action		= rtw89_ops_ampdu_action,
  	.get_survey		= rtw89_ops_get_survey,
-@@ -2234,7 +2536,9 @@ const struct ieee80211_ops rtw89_ops = {
+@@ -2234,7 +2537,9 @@ const struct ieee80211_ops rtw89_ops = {
  	.unassign_vif_chanctx	= rtw89_ops_unassign_vif_chanctx,
  	.switch_vif_chanctx	= rtw89_ops_switch_vif_chanctx,
  	.channel_switch_beacon	= rtw89_ops_channel_switch_beacon,
@@ -831,7 +832,7 @@ index 0f8ca03..741460b 100644
  	.remain_on_channel		= rtw89_ops_remain_on_channel,
  	.cancel_remain_on_channel	= rtw89_ops_cancel_remain_on_channel,
  	.set_sar_specs		= rtw89_ops_set_sar_specs,
-@@ -2248,6 +2552,10 @@ const struct ieee80211_ops rtw89_ops = {
+@@ -2248,6 +2553,10 @@ const struct ieee80211_ops rtw89_ops = {
  	.resume			= rtw89_ops_resume,
  	.set_wakeup		= rtw89_ops_set_wakeup,
  	.set_rekey_data		= rtw89_set_rekey_data,
@@ -1053,10 +1054,10 @@ index bde0258..26a8888 100644
  	default:
 diff --git a/drivers/net/wireless/realtek/rtw89/wfo.c b/drivers/net/wireless/realtek/rtw89/wfo.c
 new file mode 100644
-index 0000000..2e3c540
+index 0000000..36de12f
 --- /dev/null
 +++ b/drivers/net/wireless/realtek/rtw89/wfo.c
-@@ -0,0 +1,3075 @@
+@@ -0,0 +1,3081 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Minimal-invasive runtime registration interface and mac80211/rtw89 ABI
@@ -1739,41 +1740,41 @@ index 0000000..2e3c540
 +			meta->seq_ctrl = le16_to_cpu(hdr->seq_ctrl);
 +			ether_addr_copy(meta->bssid, hdr->addr1);
 +			ether_addr_copy(meta->ta, hdr->addr2);
-+			if (ieee80211_has_a4(fc) && desc_info.pkt_size >= 30) {
++			if (ieee80211_has_a4(fc) && desc_info.pkt_size >= 30 &&
++			    ieee80211_is_data_present(fc) && !desc_info.crc32_err &&
++			    (!ieee80211_has_protected(fc) ||
++			     (desc_info.hw_dec && !desc_info.sw_dec &&
++			      !desc_info.icv_err))) {
 +				bool is_amsdu = ieee80211_is_data_qos(fc) &&
 +						desc_info.pkt_size >= 32 &&
 +						(*ieee80211_get_qos_ctl((struct ieee80211_hdr *)hdr) &
 +						 IEEE80211_QOS_CTL_A_MSDU_PRESENT);
 +
 +				if (!is_amsdu) {
-+					meta->has_a4_sa = true;
-+					ether_addr_copy(meta->a4_sa, hdr->addr4);
++					if (is_valid_ether_addr(hdr->addr4)) {
++						meta->has_a4_sa = true;
++						ether_addr_copy(meta->a4_sa, hdr->addr4);
++					}
 +				} else {
 +					u32 sub_off = ieee80211_hdrlen(fc);
 +					bool plain = true;
 +
 +					if (ieee80211_has_protected(fc)) {
-+						if (!desc_info.hw_dec ||
-+						    desc_info.sw_dec ||
-+						    desc_info.icv_err) {
++						switch (desc_info.sec_type) {
++						case RTW89_SEC_KEY_TYPE_WEP40:
++						case RTW89_SEC_KEY_TYPE_WEP104:
++							sub_off += 4;
++							break;
++						case RTW89_SEC_KEY_TYPE_TKIP:
++						case RTW89_SEC_KEY_TYPE_CCMP128:
++						case RTW89_SEC_KEY_TYPE_CCMP256:
++						case RTW89_SEC_KEY_TYPE_GCMP128:
++						case RTW89_SEC_KEY_TYPE_GCMP256:
++							sub_off += 8;
++							break;
++						default:
 +							plain = false;
-+						} else {
-+							switch (desc_info.sec_type) {
-+							case RTW89_SEC_KEY_TYPE_WEP40:
-+							case RTW89_SEC_KEY_TYPE_WEP104:
-+								sub_off += 4;
-+								break;
-+							case RTW89_SEC_KEY_TYPE_TKIP:
-+							case RTW89_SEC_KEY_TYPE_CCMP128:
-+							case RTW89_SEC_KEY_TYPE_CCMP256:
-+							case RTW89_SEC_KEY_TYPE_GCMP128:
-+							case RTW89_SEC_KEY_TYPE_GCMP256:
-+								sub_off += 8;
-+								break;
-+							default:
-+								plain = false;
-+								break;
-+							}
++							break;
 +						}
 +					}
 +					if (plain &&
@@ -2042,8 +2043,10 @@ index 0000000..2e3c540
 +		sta = ieee80211_find_sta_by_ifaddr(rtwdev->hw, sta_addr, NULL);
 +	if (sta) {
 +		struct rtw89_sta *rtwsta = sta_to_rtwsta(sta);
++		struct rtw89_sta_link *rtwsta_link = rtw89_get_designated_link(rtwsta);
 +
-+		bit_rate = READ_ONCE(rtwsta->links_inst[0].ra_report.bit_rate);
++		bit_rate = rtwsta_link ?
++			   READ_ONCE(rtwsta_link->ra_report.bit_rate) : 0;
 +		if (!bit_rate)
 +			bit_rate = (sta->deflink.he_cap.has_he ||
 +				    sta->deflink.vht_cap.vht_supported ||
@@ -2241,9 +2244,14 @@ index 0000000..2e3c540
 +
 +	key = rcu_dereference_protected(wfo->keys[macid],
 +					lockdep_is_held(&wfo->ctrl_mutex));
-+	if (key && ops->key)
++	if (key && ops->key) {
++		bool pairwise_ccmp = key->cipher == WLAN_CIPHER_SUITE_CCMP;
++		u64 tx_pn = RTL9617C_WFO_KEEP_HW_PN_BIT |
++			    ((u64)atomic64_read(&key->tx_pn) & 0xffffffffffffULL);
++
 +		ops->key(wfo->wfo_ctx, macid, key->keyidx, key->hw_key_idx,
-+			 RTL9617C_WFO_KEEP_HW_PN, true, true);
++			 tx_pn, pairwise_ccmp, true);
++	}
 +
 +	if (wfo->peer_authorized[macid] && ops->sta_assoc)
 +		ops->sta_assoc(wfo->wfo_ctx, &caps, true);
@@ -3603,10 +3611,9 @@ index 0000000..2e3c540
 +
 +	if (!wfo || !sta || !key)
 +		return;
-+	pairwise_ccmp = !!(key->flags & IEEE80211_KEY_FLAG_PAIRWISE) &&
-+			key->cipher == WLAN_CIPHER_SUITE_CCMP;
-+	if (!pairwise_ccmp)
++	if (!(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
 +		return;
++	pairwise_ccmp = key->cipher == WLAN_CIPHER_SUITE_CCMP;
 +	macid = rtw89_sta_get_main_macid(sta_to_rtwsta(sta));
 +	if (!macid || macid >= RTL9617C_WFO_MAX_MACIDS)
 +		return;
@@ -3623,7 +3630,7 @@ index 0000000..2e3c540
 +	if ((added || cleared) &&
 +	    ops && wfo->wfo_ctx && READ_ONCE(wfo->tx_active) && ops->key)
 +		ops->key(wfo->wfo_ctx, macid, key->keyidx, key->hw_key_idx,
-+			 atomic64_read(&key->tx_pn), true, added);
++			 atomic64_read(&key->tx_pn), pairwise_ccmp, added);
 +	mutex_unlock(&wfo->ctrl_mutex);
 +
 +	if (!added)
