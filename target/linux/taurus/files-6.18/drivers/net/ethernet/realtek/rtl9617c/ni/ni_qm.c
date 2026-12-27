@@ -1701,6 +1701,7 @@ static int rtl_ni_qm_deepq(struct rtl9617c_ni *ni)
 			     FIELD_PREP(RTL_QM_EQ_CFG1_BID_START,
 					QM_DQ_BID_BASE + pool * count));
 		rtl_ni_write(ni, cfg + 8,
+			     QM_EQ_CFG2_HEAD_DEFAULT |
 			     FIELD_PREP(RTL_QM_EQ_CFG2_BUFSZ,
 					QM_EQ_CFG2_BUFSZ_2048));
 		rtl_ni_write(ni, cfg + 12, QM_EQ_CFG3_NONCPU);
