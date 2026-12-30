@@ -79,7 +79,7 @@ on:
         default: false
         type: boolean
       mosdns:
-        description: '可选插件：MosDNS（拉取 luci-app-mosdns + geo2txt）'
+        description: '可选插件：MosDNS（拉取 sbwml mosdns + luci-app-mosdns + geo2txt，自动替换 feeds 同名包）'
         required: false
         default: false
         type: boolean
@@ -272,12 +272,26 @@ jobs:
         "$GITHUB_WORKSPACE/$DIY_P1_SH"
 
     - name: Update feeds
+      env:
+        ADD_MOSDNS: ${{ github.event.inputs.mosdns || 'false' }}
       run: |
         cd openwrt
         ./scripts/feeds update -a
+        NEED_REINDEX=false
         # crysister/rtl9617c-packages 以 git submodule 聚合 10 个子仓库，确保递归拉齐
         if [ -f feeds/rtl9617c/.gitmodules ]; then
           (cd feeds/rtl9617c && git submodule update --init --recursive)
+          NEED_REINDEX=true
+        fi
+        # 启用 sbwml/luci-app-mosdns 时，移除上游 feeds 中自带 /etc/init.d/mosdns 的同名 mosdns，
+        # 避免 apk 安装阶段与 luci-app-mosdns 争夺 /etc/init.d/mosdns，统一使用 package/custom/mosdns
+        if [ "${ADD_MOSDNS}" = "true" ]; then
+          rm -rf feeds/packages/net/mosdns feeds/luci/applications/luci-app-mosdns
+          NEED_REINDEX=true
+          echo "✅ 已移除 feeds 中冲突的 mosdns / luci-app-mosdns，改用 package/custom/mosdns"
+        fi
+        if [ "$NEED_REINDEX" = "true" ]; then
+          ./scripts/feeds update -i
         fi
         # 可选：应用 LuCI 首页温度与硬件熵源补丁（幂等，失败不中断）
         if [ -x feeds/rtl9617c/apply-luci-patches.sh ]; then
@@ -545,6 +559,8 @@ jobs:
     # 6 分钟就死在 defconfig 之后。
     # =========================================================
     - name: 校验关键包
+      env:
+        ADD_FTTR: ${{ github.event.inputs.rtl9617c_fttr || 'true' }}
       run: |
         LIST="${{ github.workspace }}/.github/required-packages.txt"
         if [ ! -f "$LIST" ]; then
@@ -610,11 +626,38 @@ jobs:
         fi
         echo "✅ 关键包校验通过:$OK"
 
+        # 机型专属 FTTR 包硬校验（防止依赖不满足或 rust-package.mk 冲突导致 defconfig 静默剔除，拖到固件组装末尾才失败）
+        if [ "${ADD_FTTR}" = "true" ]; then
+          case "${PROFILE}" in
+            tianyi_tyfza1_2p5g|tianyi_tyfza1_4ge|tianyi_tyfza1_2p5g_asic|tianyi_tyfza1_4ge_asic|all)
+              FTTR_MISS=""
+              for fp in openwrt-fttr luci-app-fttr kmod-tyfza1-cane-fpga; do
+                if ! grep -qE "^CONFIG_PACKAGE_${fp}=[ym]$" .config; then
+                  FTTR_MISS="$FTTR_MISS $fp"
+                fi
+              done
+              if [ -n "$FTTR_MISS" ]; then
+                echo "::error::FTTR 已开启（PROFILE=${PROFILE}），但 defconfig 后缺失包:$FTTR_MISS"
+                echo "::error::请检查 openwrt-fttr/fttr/Makefile 的 Rust 依赖（USE_RUST_TOOLCHAIN 需 include include/rust-package.mk）及 feeds 索引"
+                exit 1
+              fi
+              echo "✅ FTTR 机型包校验通过: openwrt-fttr luci-app-fttr kmod-tyfza1-cane-fpga"
+              ;;
+          esac
+        fi
+
     - name: 校验可选插件与额外包
       env:
+        OPT_MOSDNS: ${{ github.event.inputs.mosdns || 'false' }}
         OPTIONAL_PACKAGES_FILE: ${{ runner.temp }}/optional-packages.txt
       run: |
         cd openwrt
+        if [ "${OPT_MOSDNS}" = "true" ]; then
+          if [ ! -f package/custom/mosdns/Makefile ] || [ -e feeds/packages/net/mosdns ] || [ -e package/feeds/packages/mosdns ]; then
+            echo "::error::MosDNS 包源冲突检查失败（应仅保留 package/custom/mosdns，且 feeds/packages/net/mosdns 必须已移除）"
+            exit 1
+          fi
+        fi
         if [ ! -f "$OPTIONAL_PACKAGES_FILE" ] || [ ! -s "$OPTIONAL_PACKAGES_FILE" ]; then
           echo "本次没有选择可选插件 / 额外包"
           exit 0
